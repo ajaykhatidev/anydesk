@@ -41,13 +41,27 @@ async function fetchIceServers(serverUrl: string): Promise<RTCIceServer[]> {
   }
 }
 
+function generateMeetId(): string {
+  const n = Math.floor(100000 + Math.random() * 900000);
+  return `WIN-${n}`;
+}
+
+function generatePin(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function getDefaultAgentServerUrl(): string {
+  const envUrl = import.meta.env.VITE_SIGNALING_URL?.trim();
+  if (envUrl) return envUrl;
+  return import.meta.env.DEV ? 'http://localhost:4000' : 'https://anydesk-ymyo.onrender.com';
+}
+
 export const App: React.FC = () => {
-  const [serverUrl, setServerUrl] = useState(
-    () => import.meta.env.VITE_SIGNALING_URL?.trim() || 'http://localhost:4000',
-  );
-  const [meetId, setMeetId] = useState('WIN-1001');
+  const [serverUrl, setServerUrl] = useState(getDefaultAgentServerUrl);
+  const [meetId, setMeetId] = useState(generateMeetId);
   const [deviceName, setDeviceName] = useState('Windows Desktop');
-  const [pin, setPin] = useState('');
+  const [pin, setPin] = useState(generatePin);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   const [sources, setSources] = useState<ScreenSourceInfo[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
@@ -344,32 +358,71 @@ export const App: React.FC = () => {
           <input value={deviceName} onChange={(e) => setDeviceName(e.target.value)} disabled={online} required style={inputStyle} />
         </label>
         <label style={labelStyle}>
-          Optional 6-Digit PIN
-          <input
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            disabled={online}
-            placeholder="Leave empty for no PIN"
-            style={inputStyle}
-          />
+          6-Digit PIN (Auto-generated)
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+              disabled={online}
+              placeholder="6-digit PIN"
+              style={{ ...inputStyle, flex: 1 }}
+            />
+            <button
+              type="button"
+              disabled={online}
+              onClick={() => setPin(generatePin())}
+              style={{
+                padding: '0 10px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: '#1f2937',
+                color: '#e5e7eb',
+                fontSize: 12,
+                cursor: online ? 'not-allowed' : 'pointer',
+              }}
+            >
+              New
+            </button>
+          </div>
         </label>
 
-        <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-          <button
-            type="button"
-            onClick={() => void refreshSources()}
-            disabled={online}
-            style={{
-              padding: '8px 12px',
-              borderRadius: 8,
-              border: '1px solid #374151',
-              background: '#1f2937',
-              color: '#e5e7eb',
-              cursor: online ? 'not-allowed' : 'pointer',
-            }}
-          >
-            Refresh Displays
-          </button>
+        <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => void refreshSources()}
+              disabled={online}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: '#1f2937',
+                color: '#e5e7eb',
+                cursor: online ? 'not-allowed' : 'pointer',
+              }}
+            >
+              Refresh Displays
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const text = `Meet ID: ${meetId}\nPIN: ${pin || '(none)'}`;
+                void navigator.clipboard.writeText(text);
+                setCopiedInvite(true);
+                window.setTimeout(() => setCopiedInvite(false), 2000);
+              }}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: '#1f2937',
+                color: '#e5e7eb',
+                cursor: 'pointer',
+              }}
+            >
+              {copiedInvite ? 'Copied!' : 'Copy ID & PIN'}
+            </button>
+          </div>
 
           {!online && (
             <button

@@ -10,7 +10,7 @@
     "build": "npm run typecheck && npm run build:main && npm run build:renderer",
     "dev:renderer": "vite",
     "start": "npm run build && electron .",
-    "pack:win": "npm run build && electron-builder --win",
+    "pack:win": "npm run build && electron-builder --win --publish never",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
@@ -56,7 +56,11 @@
       ],
       "requestedExecutionLevel": "asInvoker"
     },
+    "portable": {
+      "artifactName": "AnyDesk-Windows-Agent-Portable.exe"
+    },
     "nsis": {
+      "artifactName": "AnyDesk-Windows-Agent-Setup.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }

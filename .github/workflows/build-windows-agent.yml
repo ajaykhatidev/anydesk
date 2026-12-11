@@ -1,0 +1,60 @@
+name: Build Windows Agent
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'shared/**'
+      - 'windows-agent/**'
+      - '.github/workflows/build-windows-agent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install and build @anydesk/shared
+        run: |
+          npm --prefix shared ci
+          npm --prefix shared run build
+
+      - name: Install and test windows-agent
+        run: |
+          npm --prefix windows-agent ci
+          npm --prefix windows-agent test
+
+      - name: Build Windows executables
+        env:
+          VITE_SIGNALING_URL: https://anydesk-ymyo.onrender.com
+        run: npm --prefix windows-agent run pack:win
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-agent-exe
+          path: |
+            windows-agent/release/AnyDesk-Windows-Agent-Portable.exe
+            windows-agent/release/AnyDesk-Windows-Agent-Setup.exe
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: agent-v0.1.${{ github.run_number }}
+          name: Windows Agent v0.1.${{ github.run_number }}
+          make_latest: true
+          files: |
+            windows-agent/release/AnyDesk-Windows-Agent-Portable.exe
+            windows-agent/release/AnyDesk-Windows-Agent-Setup.exe
