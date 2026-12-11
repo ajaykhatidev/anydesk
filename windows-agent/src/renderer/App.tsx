@@ -1,0 +1,446 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import type {
+  IceCandidateData,
+  JoinRoomAck,
+  RoomStateSnapshot,
+  SessionDescriptionData,
+} from '@anydesk/shared';
+import type { ScreenSourceInfo } from './global';
+import { AgentPeer } from './webrtc/AgentPeer';
+
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+async function captureDesktopStream(sourceId: string): Promise<MediaStream> {
+  const constraints = {
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: 'desktop',
+        chromeMediaSourceId: sourceId,
+        maxFrameRate: 60,
+      },
+    },
+  } as unknown as MediaStreamConstraints;
+
+  return navigator.mediaDevices.getUserMedia(constraints);
+}
+
+async function fetchIceServers(serverUrl: string): Promise<RTCIceServer[]> {
+  try {
+    const base = serverUrl.trim().replace(/\/$/, '');
+    const res = await fetch(`${base}/api/ice-config`);
+    if (!res.ok) return DEFAULT_ICE_SERVERS;
+    const json = (await res.json()) as { iceServers?: RTCIceServer[] };
+    return Array.isArray(json.iceServers) && json.iceServers.length > 0 ? json.iceServers : DEFAULT_ICE_SERVERS;
+  } catch {
+    return DEFAULT_ICE_SERVERS;
+  }
+}
+
+export const App: React.FC = () => {
+  const [serverUrl, setServerUrl] = useState(
+    () => import.meta.env.VITE_SIGNALING_URL?.trim() || 'http://localhost:4000',
+  );
+  const [meetId, setMeetId] = useState('WIN-1001');
+  const [deviceName, setDeviceName] = useState('Windows Desktop');
+  const [pin, setPin] = useState('');
+
+  const [sources, setSources] = useState<ScreenSourceInfo[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>('');
+  const [platformInfo, setPlatformInfo] = useState<{
+    platform: string;
+    nativeInputActive: boolean;
+    panicShortcut: string;
+  } | null>(null);
+
+  const [online, setOnline] = useState(false);
+  const [room, setRoom] = useState<RoomStateSnapshot | null>(null);
+  const [statusLog, setStatusLog] = useState<string>('Ready to host.');
+
+  const socketRef = useRef<Socket | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const peersRef = useRef<Map<string, AgentPeer>>(new Map());
+  const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
+  const meetIdRef = useRef<string>(meetId);
+
+  const refreshSources = async () => {
+    const list = await window.agentApi.listScreenSources();
+    setSources(list);
+    if (list.length > 0 && !list.some((s) => s.id === selectedSourceId)) {
+      setSelectedSourceId(list[0].id);
+      await window.agentApi.selectDisplay({
+        displayId: list[0].displayId,
+        bounds: list[0].bounds,
+        scaleFactor: list[0].scaleFactor,
+      });
+    }
+  };
+
+  useEffect(() => {
+    void window.agentApi.getPlatformInfo().then(setPlatformInfo);
+    void refreshSources();
+
+    const unsubRevoked = window.agentApi.onHostRevoked(({ reason }) => {
+      if (socketRef.current && meetIdRef.current) {
+        socketRef.current.emit('remote-control-revoke', {
+          meetId: meetIdRef.current,
+          reason,
+        });
+      }
+      setStatusLog(`Control revoked locally (${reason}).`);
+    });
+
+    return () => {
+      unsubRevoked();
+      stopHosting();
+    };
+  }, []);
+
+  const stopHosting = () => {
+    for (const peer of peersRef.current.values()) {
+      peer.destroy();
+    }
+    peersRef.current.clear();
+
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    void window.agentApi.revokeControl();
+
+    setOnline(false);
+    setRoom(null);
+    setStatusLog('Hosting stopped.');
+  };
+
+  const syncPeersForRoom = async (snapshot: RoomStateSnapshot) => {
+    const stream = streamRef.current;
+    const socket = socketRef.current;
+    if (!stream || !socket) return;
+
+    const currentControllerIds = new Set(snapshot.controllers.map((c) => c.socketId));
+
+    // Clean up departed controllers
+    for (const [id, peer] of peersRef.current.entries()) {
+      if (!currentControllerIds.has(id)) {
+        peer.destroy();
+        peersRef.current.delete(id);
+      }
+    }
+
+    // Create WebRTC offer for newly joined controllers
+    for (const ctrl of snapshot.controllers) {
+      if (!peersRef.current.has(ctrl.socketId)) {
+        const peer = new AgentPeer({
+          socket,
+          meetId: snapshot.meetId,
+          controllerSocketId: ctrl.socketId,
+          stream,
+          iceServers: iceServersRef.current,
+          onInput: (senderId, event) => window.agentApi.sendInput(senderId, event),
+        });
+        peersRef.current.set(ctrl.socketId, peer);
+        await peer.createAndSendOffer();
+      }
+    }
+  };
+
+  const handleSelectSource = async (src: ScreenSourceInfo) => {
+    setSelectedSourceId(src.id);
+    await window.agentApi.selectDisplay({
+      displayId: src.displayId,
+      bounds: src.bounds,
+      scaleFactor: src.scaleFactor,
+    });
+  };
+
+  const handleStartHosting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSourceId) {
+      setStatusLog('Select a display first.');
+      return;
+    }
+
+    stopHosting();
+    setStatusLog('Starting screen capture & connecting...');
+
+    const selected = sources.find((s) => s.id === selectedSourceId);
+    if (selected) {
+      await window.agentApi.selectDisplay({
+        displayId: selected.displayId,
+        bounds: selected.bounds,
+        scaleFactor: selected.scaleFactor,
+      });
+    }
+
+    const stream = await captureDesktopStream(selectedSourceId);
+    streamRef.current = stream;
+
+    const cleanUrl = serverUrl.trim().replace(/\/$/, '');
+    iceServersRef.current = await fetchIceServers(cleanUrl);
+
+    const socket = io(cleanUrl, { transports: ['websocket', 'polling'] });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socket.emit(
+        'join-room',
+        {
+          meetId,
+          name: deviceName,
+          role: 'agent',
+          pin: pin.trim() || undefined,
+        },
+        (ack: JoinRoomAck) => {
+          if (!ack.ok || !ack.room) {
+            setStatusLog(ack.error ?? 'Failed to join room.');
+            stopHosting();
+            return;
+          }
+          meetIdRef.current = ack.room.meetId;
+          setOnline(true);
+          setRoom(ack.room);
+          setStatusLog(`Hosting room ${ack.room.meetId}. Waiting for browser controller...`);
+          void syncPeersForRoom(ack.room);
+        },
+      );
+    });
+
+    socket.on('room-state', (snapshot: RoomStateSnapshot) => {
+      setRoom(snapshot);
+      void syncPeersForRoom(snapshot);
+    });
+
+    socket.on('webrtc-answer', async (payload: { fromId: string; sdp: SessionDescriptionData }) => {
+      await peersRef.current.get(payload.fromId)?.handleAnswer(payload.sdp);
+    });
+
+    socket.on('webrtc-ice', async (payload: { fromId: string; candidate: IceCandidateData }) => {
+      await peersRef.current.get(payload.fromId)?.addIceCandidate(payload.candidate);
+    });
+
+    socket.on('remote-control-request', async (payload: { meetId: string; controller: { socketId: string; name: string } }) => {
+      setStatusLog(`Incoming control request from ${payload.controller.name}...`);
+      const res = await window.agentApi.promptControlConsent(payload.controller.socketId, payload.controller.name);
+      if (res.decision === 'granted') {
+        socket.emit('remote-control-grant', {
+          meetId: payload.meetId,
+          controllerId: payload.controller.socketId,
+        });
+        setStatusLog(`Control granted to ${payload.controller.name}.`);
+      } else {
+        socket.emit('remote-control-deny', {
+          meetId: payload.meetId,
+          controllerId: payload.controller.socketId,
+        });
+        setStatusLog(`Denied control request from ${payload.controller.name}.`);
+      }
+    });
+
+    socket.on('remote-control-revoked', (payload: { reason?: string }) => {
+      void window.agentApi.revokeControl();
+      setStatusLog(`Remote control ended (${payload.reason ?? 'revoked'}).`);
+    });
+
+    socket.on('connect_error', (err) => {
+      setStatusLog(`Signaling error: ${err.message}`);
+    });
+  };
+
+  return (
+    <div style={{ padding: 20, maxWidth: 860, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+        <div>
+          <h1 style={{ margin: 0, fontSize: 20 }}>AnyDesk Windows Agent</h1>
+          <p style={{ margin: '4px 0 0', fontSize: 12, color: '#94a3b8' }}>
+            Platform: {platformInfo?.platform ?? '...'} · Win32 SendInput:{' '}
+            {platformInfo?.nativeInputActive ? 'Active' : 'Dry-Run (non-Windows)'} · Kill Switch:{' '}
+            {platformInfo?.panicShortcut ?? 'Ctrl+Alt+Shift+X'}
+          </p>
+        </div>
+        {online && (
+          <button
+            type="button"
+            onClick={stopHosting}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: 'none',
+              background: '#dc2626',
+              color: '#fff',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Stop Hosting
+          </button>
+        )}
+      </header>
+
+      <div style={{ padding: '10px 14px', borderRadius: 10, background: '#111827', border: '1px solid #1f2937', fontSize: 13 }}>
+        {statusLog}
+      </div>
+
+      {room?.controlState === 'granted' && (
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            background: '#450a0a',
+            border: '1px solid #ef4444',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+          }}
+        >
+          <span style={{ fontSize: 13, fontWeight: 600, color: '#fecaca' }}>
+            Remote Control is currently ACTIVE!
+          </span>
+          <button
+            type="button"
+            onClick={() => void window.agentApi.revokeControl()}
+            style={{
+              padding: '6px 12px',
+              borderRadius: 8,
+              border: 'none',
+              background: '#ef4444',
+              color: '#fff',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Revoke Now
+          </button>
+        </div>
+      )}
+
+      <form
+        onSubmit={handleStartHosting}
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gap: 12,
+          padding: 16,
+          borderRadius: 12,
+          background: '#111827',
+          border: '1px solid #1f2937',
+        }}
+      >
+        <label style={labelStyle}>
+          Signaling URL
+          <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} disabled={online} style={inputStyle} />
+        </label>
+        <label style={labelStyle}>
+          Meet ID
+          <input value={meetId} onChange={(e) => setMeetId(e.target.value)} disabled={online} required style={inputStyle} />
+        </label>
+        <label style={labelStyle}>
+          Device Name
+          <input value={deviceName} onChange={(e) => setDeviceName(e.target.value)} disabled={online} required style={inputStyle} />
+        </label>
+        <label style={labelStyle}>
+          Optional 6-Digit PIN
+          <input
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            disabled={online}
+            placeholder="Leave empty for no PIN"
+            style={inputStyle}
+          />
+        </label>
+
+        <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+          <button
+            type="button"
+            onClick={() => void refreshSources()}
+            disabled={online}
+            style={{
+              padding: '8px 12px',
+              borderRadius: 8,
+              border: '1px solid #374151',
+              background: '#1f2937',
+              color: '#e5e7eb',
+              cursor: online ? 'not-allowed' : 'pointer',
+            }}
+          >
+            Refresh Displays
+          </button>
+
+          {!online && (
+            <button
+              type="submit"
+              style={{
+                padding: '9px 18px',
+                borderRadius: 8,
+                border: 'none',
+                background: '#4f46e5',
+                color: '#fff',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Start Sharing Desktop
+            </button>
+          )}
+        </div>
+      </form>
+
+      <div>
+        <h3 style={{ margin: '0 0 10px', fontSize: 14, color: '#cbd5e1' }}>Select Display to Share</h3>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
+          {sources.map((src) => {
+            const active = src.id === selectedSourceId;
+            return (
+              <button
+                key={src.id}
+                type="button"
+                disabled={online}
+                onClick={() => void handleSelectSource(src)}
+                style={{
+                  textAlign: 'left',
+                  padding: 10,
+                  borderRadius: 10,
+                  border: active ? '2px solid #6366f1' : '1px solid #1f2937',
+                  background: '#111827',
+                  color: '#f8fafc',
+                  cursor: online ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <img
+                  src={src.thumbnailDataUrl}
+                  alt={src.name}
+                  style={{ width: '100%', height: 110, objectFit: 'cover', borderRadius: 6, marginBottom: 8 }}
+                />
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{src.name}</div>
+                <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                  {src.bounds.width}×{src.bounds.height} @ {Math.round(src.scaleFactor * 100)}% DPI
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const labelStyle: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+  fontSize: 12,
+  color: '#cbd5e1',
+};
+
+const inputStyle: React.CSSProperties = {
+  padding: '8px 10px',
+  borderRadius: 8,
+  border: '1px solid #374151',
+  background: '#0b0f17',
+  color: '#f8fafc',
+};

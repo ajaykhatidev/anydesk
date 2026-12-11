@@ -1,0 +1,18 @@
+{
+  "name": "anydesk-remote-control",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Windows-first AnyDesk-style remote desktop control (Signaling Server + Browser Controller + Electron Windows Agent)",
+  "scripts": {
+    "install:all": "npm --prefix shared install && npm --prefix server install && npm --prefix client install && npm --prefix windows-agent install",
+    "build:shared": "npm --prefix shared run build",
+    "build:server": "npm --prefix server run build",
+    "build:client": "npm --prefix client run build",
+    "build:agent": "npm --prefix windows-agent run build",
+    "build": "npm run build:shared && npm run build:server && npm run build:client && npm run build:agent",
+    "test": "npm --prefix server test && npm --prefix client test && npm --prefix windows-agent test",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "dev:agent": "npm --prefix windows-agent run dev"
+  }
+}

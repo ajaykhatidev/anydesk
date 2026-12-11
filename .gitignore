@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-main/
+dist-renderer/
+release/
+.env
+*.log
+.DS_Store

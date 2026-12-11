@@ -1,0 +1,316 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import type {
+  IceCandidateData,
+  JoinRoomAck,
+  RemoteInputEvent,
+  RoomStateSnapshot,
+  SessionDescriptionData,
+} from '@anydesk/shared';
+import { fetchIceServers } from './lib/ice';
+import { ControllerPeer } from './webrtc/ControllerPeer';
+import { RemoteControlStage } from './components/RemoteControlStage';
+
+function getDefaultServerUrl(): string {
+  const envUrl = import.meta.env.VITE_SIGNALING_URL?.trim();
+  if (envUrl) return envUrl;
+  if (import.meta.env.DEV) return 'http://localhost:4000';
+  return typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4000';
+}
+
+export const App: React.FC = () => {
+  const [serverUrl, setServerUrl] = useState(getDefaultServerUrl);
+  const [meetId, setMeetId] = useState('WIN-1001');
+  const [name, setName] = useState('Web Controller');
+  const [pin, setPin] = useState('');
+
+  const [joined, setJoined] = useState(false);
+  const [selfId, setSelfId] = useState<string | null>(null);
+  const [room, setRoom] = useState<RoomStateSnapshot | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [connectionState, setConnectionState] = useState<RTCPeerConnectionState | 'new'>('new');
+  const [dataChannelReady, setDataChannelReady] = useState(false);
+
+  const socketRef = useRef<Socket | null>(null);
+  const peerRef = useRef<ControllerPeer | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>([]);
+
+  const cleanupSession = () => {
+    peerRef.current?.destroy();
+    peerRef.current = null;
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    setJoined(false);
+    setSelfId(null);
+    setRoom(null);
+    setStream(null);
+    setConnectionState('new');
+    setDataChannelReady(false);
+  };
+
+  useEffect(() => {
+    return () => cleanupSession();
+  }, []);
+
+  const handleJoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    cleanupSession();
+    setStatusMsg('Connecting to signaling server...');
+
+    const cleanServerUrl = serverUrl.trim() || window.location.origin;
+    iceServersRef.current = await fetchIceServers(cleanServerUrl);
+
+    const socket = io(cleanServerUrl, { transports: ['websocket', 'polling'] });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socket.emit(
+        'join-room',
+        { meetId, name, role: 'controller', pin: pin.trim() || undefined },
+        (ack: JoinRoomAck) => {
+          if (!ack.ok || !ack.room || !ack.selfId) {
+            setStatusMsg(ack.error ?? 'Failed to join room.');
+            cleanupSession();
+            return;
+          }
+          setJoined(true);
+          setSelfId(ack.selfId);
+          setRoom(ack.room);
+          setStatusMsg(null);
+        },
+      );
+    });
+
+    socket.on('room-state', (snapshot: RoomStateSnapshot) => {
+      setRoom(snapshot);
+      if (!snapshot.agent) {
+        peerRef.current?.destroy();
+        peerRef.current = null;
+        setStream(null);
+        setConnectionState('new');
+        setDataChannelReady(false);
+      }
+    });
+
+    socket.on('webrtc-offer', async (payload: { meetId: string; fromId: string; sdp: SessionDescriptionData }) => {
+      peerRef.current?.destroy();
+      const peer = new ControllerPeer(socket, payload.meetId, payload.fromId, iceServersRef.current, {
+        onStream: (incoming) => setStream(incoming),
+        onConnectionStateChange: (state) => setConnectionState(state),
+        onDataChannelStateChange: (ready) => setDataChannelReady(ready),
+      });
+      peerRef.current = peer;
+      await peer.handleOffer(payload.sdp);
+    });
+
+    socket.on('webrtc-ice', async (payload: { candidate: IceCandidateData }) => {
+      await peerRef.current?.addIceCandidate(payload.candidate);
+    });
+
+    socket.on('remote-control-granted', () => {
+      setStatusMsg('Remote control granted by Windows host.');
+    });
+
+    socket.on('remote-control-denied', () => {
+      setStatusMsg('Remote control request was denied by Windows host.');
+    });
+
+    socket.on('remote-control-revoked', (payload: { reason?: string }) => {
+      setStatusMsg(`Remote control stopped (${payload.reason ?? 'revoked'}).`);
+    });
+
+    socket.on('connect_error', (err) => {
+      setStatusMsg(`Signaling connection error: ${err.message}`);
+    });
+  };
+
+  const handleRequestControl = () => {
+    if (!socketRef.current || !room) return;
+    socketRef.current.emit(
+      'remote-control-request',
+      { meetId: room.meetId },
+      (res: { ok: boolean; error?: string }) => {
+        if (!res.ok) {
+          setStatusMsg(res.error ?? 'Could not request control.');
+        } else {
+          setStatusMsg('Control request sent — waiting for Windows user to click Allow.');
+        }
+      },
+    );
+  };
+
+  const handleReleaseControl = () => {
+    if (!socketRef.current || !room) return;
+    peerRef.current?.sendInput({ type: 'release_all_keys' });
+    socketRef.current.emit('remote-control-revoke', {
+      meetId: room.meetId,
+      reason: 'controller_released',
+    });
+  };
+
+  const handleSendInput = (event: RemoteInputEvent) => {
+    peerRef.current?.sendInput(event);
+  };
+
+  const isControllerActive = Boolean(joined && selfId && room?.activeControllerId === selfId && room.controlState === 'granted');
+
+  return (
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', padding: 20, gap: 16, maxWidth: 1400, margin: '0 auto' }}>
+      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: '#f8fafc' }}>
+            AnyDesk Web Controller
+          </h1>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: '#94a3b8' }}>
+            Control a Windows 10/11 desktop directly from your browser over WebRTC
+          </p>
+        </div>
+
+        {joined && room && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 13, color: '#cbd5e1' }}>
+              Room: <strong>{room.meetId}</strong> · Host:{' '}
+              <strong>{room.agent ? room.agent.name : 'Offline'}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={cleanupSession}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: '#1f2937',
+                color: '#f8fafc',
+                cursor: 'pointer',
+              }}
+            >
+              Disconnect
+            </button>
+          </div>
+        )}
+      </header>
+
+      {statusMsg && (
+        <div
+          style={{
+            padding: '10px 14px',
+            borderRadius: 10,
+            background: '#1e293b',
+            border: '1px solid #334155',
+            fontSize: 13,
+            color: '#e2e8f0',
+          }}
+        >
+          {statusMsg}
+        </div>
+      )}
+
+      {!joined ? (
+        <form
+          onSubmit={handleJoin}
+          style={{
+            maxWidth: 460,
+            width: '100%',
+            margin: '32px auto',
+            padding: 24,
+            borderRadius: 16,
+            background: '#111827',
+            border: '1px solid #1f2937',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+          }}
+        >
+          <h2 style={{ margin: 0, fontSize: 17 }}>Connect to Windows Agent</h2>
+
+          <label style={labelStyle}>
+            Signaling Server URL
+            <input
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="http://localhost:4000"
+              style={inputStyle}
+            />
+          </label>
+
+          <label style={labelStyle}>
+            Meet ID
+            <input
+              value={meetId}
+              onChange={(e) => setMeetId(e.target.value)}
+              placeholder="WIN-1001"
+              required
+              style={inputStyle}
+            />
+          </label>
+
+          <label style={labelStyle}>
+            Your Name
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="MacBook Pro"
+              required
+              style={inputStyle}
+            />
+          </label>
+
+          <label style={labelStyle}>
+            Room PIN (optional)
+            <input
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+              placeholder="6-digit PIN if set by host"
+              style={inputStyle}
+            />
+          </label>
+
+          <button
+            type="submit"
+            style={{
+              marginTop: 6,
+              padding: '10px 16px',
+              borderRadius: 10,
+              border: 'none',
+              background: '#4f46e5',
+              color: '#fff',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Join Session
+          </button>
+        </form>
+      ) : (
+        <RemoteControlStage
+          stream={stream}
+          controlState={room?.controlState ?? 'idle'}
+          isControllerActive={isControllerActive}
+          dataChannelReady={dataChannelReady}
+          connectionState={connectionState}
+          onRequestControl={handleRequestControl}
+          onReleaseControl={handleReleaseControl}
+          onSendInput={handleSendInput}
+        />
+      )}
+    </div>
+  );
+};
+
+const labelStyle: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+  fontSize: 13,
+  color: '#cbd5e1',
+};
+
+const inputStyle: React.CSSProperties = {
+  padding: '9px 12px',
+  borderRadius: 8,
+  border: '1px solid #374151',
+  background: '#0b0f17',
+  color: '#f8fafc',
+};

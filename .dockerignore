@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/dist-main
+**/dist-renderer
+windows-agent/release
+.git
+.env
+*.log
+.DS_Store
