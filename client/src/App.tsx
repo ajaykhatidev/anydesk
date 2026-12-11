@@ -11,6 +11,14 @@ import { fetchIceServers } from './lib/ice';
 import { ControllerPeer } from './webrtc/ControllerPeer';
 import { RemoteControlStage } from './components/RemoteControlStage';
 
+const AGENT_PORTABLE_URL =
+  import.meta.env.VITE_AGENT_PORTABLE_URL?.trim() ||
+  'https://github.com/ajaykhatidev/anydesk/releases/latest/download/AnyDesk-Windows-Agent-Portable.exe';
+
+const AGENT_SETUP_URL =
+  import.meta.env.VITE_AGENT_SETUP_URL?.trim() ||
+  'https://github.com/ajaykhatidev/anydesk/releases/latest/download/AnyDesk-Windows-Agent-Setup.exe';
+
 function getDefaultServerUrl(): string {
   const envUrl = import.meta.env.VITE_SIGNALING_URL?.trim();
   if (envUrl) return envUrl;
@@ -168,7 +176,7 @@ export const App: React.FC = () => {
           </p>
         </div>
 
-        {joined && room && (
+        {joined && room ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 13, color: '#cbd5e1' }}>
               Room: <strong>{room.meetId}</strong> · Host:{' '}
@@ -189,6 +197,22 @@ export const App: React.FC = () => {
               Disconnect
             </button>
           </div>
+        ) : (
+          <a
+            href={AGENT_PORTABLE_URL}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: '1px solid #374151',
+              background: '#111827',
+              color: '#f8fafc',
+              fontSize: 13,
+              fontWeight: 600,
+              textDecoration: 'none',
+            }}
+          >
+            Download Windows Agent (.exe)
+          </a>
         )}
       </header>
 
@@ -208,81 +232,142 @@ export const App: React.FC = () => {
       )}
 
       {!joined ? (
-        <form
-          onSubmit={handleJoin}
+        <div
           style={{
             maxWidth: 460,
             width: '100%',
-            margin: '32px auto',
-            padding: 24,
-            borderRadius: 16,
-            background: '#111827',
-            border: '1px solid #1f2937',
+            margin: '24px auto',
             display: 'flex',
             flexDirection: 'column',
-            gap: 14,
+            gap: 16,
           }}
         >
-          <h2 style={{ margin: 0, fontSize: 17 }}>Connect to Windows Agent</h2>
-
-          <label style={labelStyle}>
-            Signaling Server URL
-            <input
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              placeholder="http://localhost:4000"
-              style={inputStyle}
-            />
-          </label>
-
-          <label style={labelStyle}>
-            Meet ID
-            <input
-              value={meetId}
-              onChange={(e) => setMeetId(e.target.value)}
-              placeholder="WIN-1001"
-              required
-              style={inputStyle}
-            />
-          </label>
-
-          <label style={labelStyle}>
-            Your Name
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="MacBook Pro"
-              required
-              style={inputStyle}
-            />
-          </label>
-
-          <label style={labelStyle}>
-            Room PIN (optional)
-            <input
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              placeholder="6-digit PIN if set by host"
-              style={inputStyle}
-            />
-          </label>
-
-          <button
-            type="submit"
+          <form
+            onSubmit={handleJoin}
             style={{
-              marginTop: 6,
-              padding: '10px 16px',
-              borderRadius: 10,
-              border: 'none',
-              background: '#4f46e5',
-              color: '#fff',
-              fontWeight: 600,
-              cursor: 'pointer',
+              width: '100%',
+              padding: 24,
+              borderRadius: 16,
+              background: '#111827',
+              border: '1px solid #1f2937',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
             }}
           >
-            Join Session
-          </button>
-        </form>
+            <h2 style={{ margin: 0, fontSize: 17 }}>Connect to Windows Agent</h2>
+
+            <label style={labelStyle}>
+              Signaling Server URL
+              <input
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                placeholder="http://localhost:4000"
+                style={inputStyle}
+              />
+            </label>
+
+            <label style={labelStyle}>
+              Meet ID
+              <input
+                value={meetId}
+                onChange={(e) => setMeetId(e.target.value)}
+                placeholder="WIN-1001"
+                required
+                style={inputStyle}
+              />
+            </label>
+
+            <label style={labelStyle}>
+              Your Name
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="MacBook Pro"
+                required
+                style={inputStyle}
+              />
+            </label>
+
+            <label style={labelStyle}>
+              Room PIN (optional)
+              <input
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                placeholder="6-digit PIN if set by host"
+                style={inputStyle}
+              />
+            </label>
+
+            <button
+              type="submit"
+              style={{
+                marginTop: 6,
+                padding: '10px 16px',
+                borderRadius: 10,
+                border: 'none',
+                background: '#4f46e5',
+                color: '#fff',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Join Session
+            </button>
+          </form>
+
+          <div
+            style={{
+              padding: 18,
+              borderRadius: 16,
+              background: '#111827',
+              border: '1px solid #1f2937',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 14, fontWeight: 600, color: '#f8fafc' }}>
+              Need to share a Windows 10/11 PC?
+            </div>
+            <p style={{ margin: 0, fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
+              Download and open the Windows Agent on the target PC, then enter its Meet ID and PIN above.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <a
+                href={AGENT_PORTABLE_URL}
+                style={{
+                  flex: 1,
+                  textAlign: 'center',
+                  padding: '9px 12px',
+                  borderRadius: 8,
+                  background: '#059669',
+                  color: '#fff',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                }}
+              >
+                Download Portable (.exe)
+              </a>
+              <a
+                href={AGENT_SETUP_URL}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #374151',
+                  background: '#1f2937',
+                  color: '#e5e7eb',
+                  fontSize: 13,
+                  fontWeight: 500,
+                  textDecoration: 'none',
+                }}
+              >
+                Installer (.exe)
+              </a>
+            </div>
+          </div>
+        </div>
       ) : (
         <RemoteControlStage
           stream={stream}
