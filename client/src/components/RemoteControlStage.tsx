@@ -326,6 +326,32 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
             </p>
           </div>
         )}
+
+        {connectionState === 'failed' && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'rgba(3, 7, 18, 0.86)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              textAlign: 'center',
+              padding: 24,
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 16, fontWeight: 600, color: '#fca5a5' }}>
+              WebRTC P2P Connection Failed
+            </div>
+            <p style={{ margin: 0, maxWidth: 480, fontSize: 13, color: '#cbd5e1', lineHeight: 1.5 }}>
+              Direct peer-to-peer connection was blocked by NAT/firewall between these two networks.
+              Configure a TURN relay (TURN_URL / TURN_USERNAME / TURN_CREDENTIAL or METERED_DOMAIN / METERED_API_KEY)
+              in your server environment variables, then reconnect.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

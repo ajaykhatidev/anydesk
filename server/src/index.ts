@@ -13,7 +13,7 @@ import type {
   RemoteControlRevokePayload,
   WebRTCSignalPayload,
 } from '@anydesk/shared';
-import { loadConfig, type ServerConfig } from './config.js';
+import { loadConfig, type IceServerConfig, type ServerConfig } from './config.js';
 import { RoomManager } from './roomManager.js';
 
 export interface SignalingApp {
@@ -41,7 +41,32 @@ export function createSignalingApp(customConfig?: Partial<ServerConfig>): Signal
     res.json({ ok: true, timestamp: Date.now() });
   });
 
-  app.get('/api/ice-config', (_req, res) => {
+  let meteredCache: { expiresAt: number; servers: IceServerConfig[] } | null = null;
+
+  app.get('/api/ice-config', async (_req, res) => {
+    if (config.meteredDomain && config.meteredApiKey) {
+      const now = Date.now();
+      if (meteredCache && meteredCache.expiresAt > now) {
+        res.json({ iceServers: [...config.iceServers, ...meteredCache.servers] });
+        return;
+      }
+      try {
+        const domain = config.meteredDomain.replace(/^https?:\/\//, '').replace(/\/$/, '');
+        const url = `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(config.meteredApiKey)}`;
+        const upstream = await fetch(url);
+        if (upstream.ok) {
+          const dynamicServers = (await upstream.json()) as IceServerConfig[];
+          if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
+            meteredCache = { expiresAt: now + 5 * 60_000, servers: dynamicServers };
+            res.json({ iceServers: [...config.iceServers, ...dynamicServers] });
+            return;
+          }
+        }
+      } catch {
+        // Fall back to static STUN/TURN config
+      }
+    }
+
     res.json({ iceServers: config.iceServers });
   });
 

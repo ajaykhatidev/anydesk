@@ -12,6 +12,8 @@ export interface ServerConfig {
   port: number;
   corsOrigins: string[] | '*';
   iceServers: IceServerConfig[];
+  meteredDomain?: string;
+  meteredApiKey?: string;
 }
 
 export function loadConfig(): ServerConfig {
@@ -43,5 +45,8 @@ export function loadConfig(): ServerConfig {
     }
   }
 
-  return { port, corsOrigins, iceServers };
+  const meteredDomain = process.env.METERED_DOMAIN?.trim() || undefined;
+  const meteredApiKey = process.env.METERED_API_KEY?.trim() || undefined;
+
+  return { port, corsOrigins, iceServers, meteredDomain, meteredApiKey };
 }
