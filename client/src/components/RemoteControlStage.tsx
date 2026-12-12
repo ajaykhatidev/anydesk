@@ -38,11 +38,13 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   onSendInput,
   onSendFile,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [mapMacCmdToCtrl, setMapMacCmdToCtrl] = useState<boolean>(() => isMacClient());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showFullscreenToolbar, setShowFullscreenToolbar] = useState(true);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
@@ -265,10 +267,12 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   };
 
   const toggleFullscreen = async () => {
-    const el = stageRef.current;
+    const el = containerRef.current ?? stageRef.current;
     if (!el) return;
     if (!document.fullscreenElement) {
       await el.requestFullscreen();
+      setShowFullscreenToolbar(true);
+      stageRef.current?.focus();
       const nav = navigator as Navigator & { keyboard?: { lock?: (keys?: string[]) => Promise<void> } };
       try {
         await nav.keyboard?.lock?.(['Tab', 'AltLeft', 'AltRight']);
@@ -281,8 +285,20 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
+    <div
+      ref={containerRef}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: isFullscreen ? 8 : 12,
+        flex: 1,
+        minHeight: 0,
+        background: isFullscreen ? '#0b0f17' : 'transparent',
+        padding: isFullscreen ? 10 : 0,
+      }}
+    >
       {/* Control Toolbar */}
+      {(!isFullscreen || showFullscreenToolbar) && (
       <div
         style={{
           display: 'flex',
@@ -394,6 +410,11 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           <button type="button" onClick={toggleFullscreen} style={secondaryBtnStyle}>
             {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           </button>
+          {isFullscreen && (
+            <button type="button" onClick={() => setShowFullscreenToolbar(false)} style={secondaryBtnStyle}>
+              Hide Bar
+            </button>
+          )}
 
           {isControllerActive ? (
             <button type="button" onClick={onReleaseControl} style={dangerBtnStyle}>
@@ -415,6 +436,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {transferNotice && (
         <div
@@ -503,28 +525,43 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           </div>
         )}
 
-        {isFullscreen && (
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => void toggleFullscreen()}
-            style={{
-              position: 'absolute',
-              top: 12,
-              right: 12,
-              zIndex: 20,
-              padding: '6px 12px',
-              borderRadius: 8,
-              border: '1px solid #374151',
-              background: 'rgba(17, 24, 39, 0.85)',
-              color: '#f8fafc',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            Exit Fullscreen (Esc)
-          </button>
+        {isFullscreen && !showFullscreenToolbar && (
+          <div style={{ position: 'absolute', top: 12, right: 12, zIndex: 20, display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setShowFullscreenToolbar(true)}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: 'rgba(17, 24, 39, 0.85)',
+                color: '#f8fafc',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Show Toolbar
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => void toggleFullscreen()}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: 'rgba(17, 24, 39, 0.85)',
+                color: '#f8fafc',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Exit Fullscreen (Esc)
+            </button>
+          </div>
         )}
 
         {isDraggingFile && (
