@@ -23,6 +23,16 @@ contextBridge.exposeInMainWorld('agentApi', {
   sendInput: (senderId: string, event: RemoteInputEvent): void => {
     ipcRenderer.send('control:input', { senderId, event });
   },
+  fileStart: (payload: { senderId: string; transferId: string; name: string; size: number }): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('file:start', payload),
+  fileChunk: (payload: { senderId: string; transferId: string; chunk: Uint8Array }): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('file:chunk', payload),
+  fileEnd: (payload: {
+    senderId: string;
+    transferId: string;
+  }): Promise<{ transferId: string; name: string; savedPath: string; clipboardReady: boolean }> =>
+    ipcRenderer.invoke('file:end', payload),
+  fileAbort: (payload: { transferId: string }): Promise<{ ok: boolean }> => ipcRenderer.invoke('file:abort', payload),
   getPlatformInfo: (): Promise<{ platform: string; nativeInputActive: boolean; panicShortcut: string }> =>
     ipcRenderer.invoke('agent:platform-info'),
   onHostRevoked: (cb: (payload: { revokedControllerId: string | null; reason: string }) => void): (() => void) => {

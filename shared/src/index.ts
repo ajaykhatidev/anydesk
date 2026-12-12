@@ -12,6 +12,41 @@ export type RemoteInputEvent =
 
 export const DATA_CHANNEL_UNRELIABLE = 'input-unreliable';
 export const DATA_CHANNEL_RELIABLE = 'input-reliable';
+export const DATA_CHANNEL_FILE = 'file-transfer';
+
+export const FILE_CHUNK_SIZE_BYTES = 32 * 1024;
+export const MAX_FILE_TRANSFER_BYTES = 500 * 1024 * 1024; // 500 MB
+
+export type FileTransferClientMessage =
+  | {
+      kind: 'file_start';
+      transferId: string;
+      name: string;
+      size: number;
+      mimeType: string;
+    }
+  | { kind: 'file_end'; transferId: string }
+  | { kind: 'file_abort'; transferId: string; reason?: string };
+
+export type FileTransferAgentMessage =
+  | {
+      kind: 'file_saved';
+      transferId: string;
+      name: string;
+      savedPath: string;
+      clipboardReady: boolean;
+    }
+  | { kind: 'file_error'; transferId: string; error: string };
+
+export function sanitizeFileName(rawName: string): string {
+  const base = rawName.split(/[\\/]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[\x00-\x1f<>:"/\\|?*]/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 180);
+  return cleaned || 'received-file';
+}
 
 export type ParticipantRole = 'agent' | 'controller';
 

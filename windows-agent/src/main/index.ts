@@ -1,6 +1,9 @@
-import { app, desktopCapturer, dialog, globalShortcut, ipcMain, screen } from 'electron';
+import path from 'node:path';
+import { app, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, screen } from 'electron';
 import { WindowsInputDriver } from './input/WindowsInputDriver';
 import { ControlGuard } from './security/controlGuard';
+import { FileReceiver } from './files/fileReceiver';
+import { setWindowsFileClipboard } from './files/winClipboard';
 import { WindowManager } from './windowManager';
 
 const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
@@ -8,6 +11,8 @@ const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
 let windowManager: WindowManager;
 let inputDriver: WindowsInputDriver;
 let controlGuard: ControlGuard;
+let fileReceiver: FileReceiver;
+let inputQueue: Promise<void> = Promise.resolve();
 
 async function listScreenSources() {
   const sources = await desktopCapturer.getSources({
@@ -33,6 +38,7 @@ async function listScreenSources() {
 
 async function triggerPanicRevoke(reason: string): Promise<void> {
   const revokedControllerId = await controlGuard.revoke();
+  await fileReceiver?.abortAll();
   windowManager.hideKillSwitchPill();
   windowManager.updateTrayMenu(false);
   const win = windowManager.getMainWindow();
@@ -49,11 +55,20 @@ app.whenReady().then(() => {
     void triggerPanicRevoke('tray_or_pill');
   });
 
-  controlGuard = new ControlGuard(inputDriver, (session) => {
-    const active = session.state === 'granted';
-    windowManager.updateTrayMenu(active);
-    windowManager.getMainWindow()?.webContents.send('control:state-changed', session);
-  });
+  controlGuard = new ControlGuard(
+    inputDriver,
+    (session) => {
+      const active = session.state === 'granted';
+      windowManager.updateTrayMenu(active);
+      windowManager.getMainWindow()?.webContents.send('control:state-changed', session);
+    },
+    (text) => {
+      clipboard.writeText(text);
+    },
+  );
+
+  const receivedDir = path.join(app.getPath('downloads'), 'AnyDesk-Received');
+  fileReceiver = new FileReceiver(receivedDir, controlGuard, setWindowsFileClipboard);
 
   windowManager.createMainWindow();
   windowManager.createTray();
@@ -109,7 +124,35 @@ app.whenReady().then(() => {
   });
 
   ipcMain.on('control:input', (_event, payload: { senderId: string; event: unknown }) => {
-    void controlGuard.handleInput(payload.senderId, payload.event);
+    inputQueue = inputQueue
+      .then(() => controlGuard.handleInput(payload.senderId, payload.event))
+      .then(() => undefined)
+      .catch(() => undefined);
+  });
+
+  ipcMain.handle(
+    'file:start',
+    async (_event, payload: { senderId: string; transferId: string; name: string; size: number }) => {
+      await fileReceiver.startTransfer(payload);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    'file:chunk',
+    async (_event, payload: { senderId: string; transferId: string; chunk: Uint8Array }) => {
+      await fileReceiver.appendChunk(payload.senderId, payload.transferId, payload.chunk);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle('file:end', async (_event, payload: { senderId: string; transferId: string }) => {
+    return fileReceiver.finishTransfer(payload.senderId, payload.transferId);
+  });
+
+  ipcMain.handle('file:abort', async (_event, payload: { transferId: string }) => {
+    await fileReceiver.abortTransfer(payload.transferId);
+    return { ok: true };
   });
 
   ipcMain.handle('agent:platform-info', () => ({

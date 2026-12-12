@@ -8,7 +8,7 @@ import type {
   SessionDescriptionData,
 } from '@anydesk/shared';
 import { fetchIceServers } from './lib/ice';
-import { ControllerPeer } from './webrtc/ControllerPeer';
+import { ControllerPeer, type FileSendResult } from './webrtc/ControllerPeer';
 import { RemoteControlStage } from './components/RemoteControlStage';
 
 const AGENT_PORTABLE_URL =
@@ -40,6 +40,7 @@ export const App: React.FC = () => {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [connectionState, setConnectionState] = useState<RTCPeerConnectionState | 'new'>('new');
   const [dataChannelReady, setDataChannelReady] = useState(false);
+  const [fileChannelReady, setFileChannelReady] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
   const peerRef = useRef<ControllerPeer | null>(null);
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
     setStream(null);
     setConnectionState('new');
     setDataChannelReady(false);
+    setFileChannelReady(false);
   };
 
   useEffect(() => {
@@ -107,6 +109,7 @@ export const App: React.FC = () => {
         setStream(null);
         setConnectionState('new');
         setDataChannelReady(false);
+        setFileChannelReady(false);
       }
     });
 
@@ -123,6 +126,7 @@ export const App: React.FC = () => {
         onStream: (incoming) => setStream(incoming),
         onConnectionStateChange: (state) => setConnectionState(state),
         onDataChannelStateChange: (ready) => setDataChannelReady(ready),
+        onFileChannelStateChange: (ready) => setFileChannelReady(ready),
       });
       peerRef.current = peer;
       await peer.handleOffer(payload.sdp);
@@ -188,6 +192,13 @@ export const App: React.FC = () => {
 
   const handleSendInput = (event: RemoteInputEvent) => {
     peerRef.current?.sendInput(event);
+  };
+
+  const handleSendFile = async (file: File, onProgress?: (percent: number) => void): Promise<FileSendResult> => {
+    if (!peerRef.current) {
+      throw new Error('No active peer connection.');
+    }
+    return peerRef.current.sendFile(file, onProgress);
   };
 
   const isControllerActive = Boolean(joined && selfId && room?.activeControllerId === selfId && room.controlState === 'granted');
@@ -402,11 +413,13 @@ export const App: React.FC = () => {
           controlState={room?.controlState ?? 'idle'}
           isControllerActive={isControllerActive}
           dataChannelReady={dataChannelReady}
+          fileChannelReady={fileChannelReady}
           connectionState={connectionState}
           hasTurnConfigured={hasTurnConfigured}
           onRequestControl={handleRequestControl}
           onReleaseControl={handleReleaseControl}
           onSendInput={handleSendInput}
+          onSendFile={handleSendFile}
         />
       )}
     </div>

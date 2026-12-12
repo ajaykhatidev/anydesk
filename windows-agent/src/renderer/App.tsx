@@ -163,6 +163,22 @@ export const App: React.FC = () => {
           stream,
           iceServers: iceServersRef.current,
           onInput: (senderId, event) => window.agentApi.sendInput(senderId, event),
+          fileHandlers: {
+            onStart: (senderId, msg) =>
+              window.agentApi
+                .fileStart({
+                  senderId,
+                  transferId: msg.transferId,
+                  name: msg.name,
+                  size: msg.size,
+                })
+                .then(() => undefined),
+            onChunk: (senderId, transferId, chunk) =>
+              window.agentApi.fileChunk({ senderId, transferId, chunk }).then(() => undefined),
+            onEnd: (senderId, transferId) => window.agentApi.fileEnd({ senderId, transferId }),
+            onAbort: (transferId) => window.agentApi.fileAbort({ transferId }).then(() => undefined),
+            onStatus: (msg) => setStatusLog(msg),
+          },
           onConnectionStateChange: (state) => {
             setStatusLog(`WebRTC state (${ctrl.name}): ${state}`);
           },

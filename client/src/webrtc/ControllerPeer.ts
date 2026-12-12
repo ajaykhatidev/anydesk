@@ -1,25 +1,44 @@
 import {
+  DATA_CHANNEL_FILE,
   DATA_CHANNEL_RELIABLE,
   DATA_CHANNEL_UNRELIABLE,
+  FILE_CHUNK_SIZE_BYTES,
+  MAX_FILE_TRANSFER_BYTES,
+  type FileTransferAgentMessage,
+  type FileTransferClientMessage,
   type RemoteInputEvent,
   type SessionDescriptionData,
   type IceCandidateData,
 } from '@anydesk/shared';
 import type { Socket } from 'socket.io-client';
 
+export interface FileSendResult {
+  name: string;
+  savedPath: string;
+  clipboardReady: boolean;
+}
+
 export interface ControllerPeerCallbacks {
   onStream: (stream: MediaStream) => void;
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
   onDataChannelStateChange: (ready: boolean) => void;
+  onFileChannelStateChange?: (ready: boolean) => void;
 }
 
 const MOUSE_MOVE_INTERVAL_MS = 16; // ~60Hz
 const MAX_UNRELIABLE_BUFFER_BYTES = 16 * 1024;
+const FILE_HIGH_WATER_BYTES = 512 * 1024;
+const FILE_LOW_WATER_BYTES = 128 * 1024;
 
 export class ControllerPeer {
   private readonly pc: RTCPeerConnection;
   private unreliableChannel: RTCDataChannel | null = null;
   private reliableChannel: RTCDataChannel | null = null;
+  private fileChannel: RTCDataChannel | null = null;
+  private readonly fileAckWaiters = new Map<
+    string,
+    { resolve: (res: FileSendResult) => void; reject: (err: Error) => void }
+  >();
   private pendingCandidates: IceCandidateData[] = [];
   private lastMoveSentAt = 0;
   private queuedMove: { x: number; y: number } | null = null;
@@ -66,8 +85,49 @@ export class ControllerPeer {
       } else if (channel.label === DATA_CHANNEL_RELIABLE) {
         this.reliableChannel = channel;
         this.bindChannelState(channel);
+      } else if (channel.label === DATA_CHANNEL_FILE) {
+        this.fileChannel = channel;
+        this.bindFileChannel(channel);
       }
     };
+  }
+
+  private bindFileChannel(channel: RTCDataChannel): void {
+    channel.binaryType = 'arraybuffer';
+    channel.bufferedAmountLowThreshold = FILE_LOW_WATER_BYTES;
+
+    const notify = () => {
+      this.callbacks.onFileChannelStateChange?.(channel.readyState === 'open');
+    };
+    channel.onopen = notify;
+    channel.onclose = () => {
+      notify();
+      for (const [, waiter] of this.fileAckWaiters) {
+        waiter.reject(new Error('File channel closed.'));
+      }
+      this.fileAckWaiters.clear();
+    };
+    channel.onmessage = (event) => {
+      if (typeof event.data !== 'string') return;
+      try {
+        const msg = JSON.parse(event.data) as FileTransferAgentMessage;
+        const waiter = this.fileAckWaiters.get(msg.transferId);
+        if (!waiter) return;
+        this.fileAckWaiters.delete(msg.transferId);
+        if (msg.kind === 'file_saved') {
+          waiter.resolve({
+            name: msg.name,
+            savedPath: msg.savedPath,
+            clipboardReady: msg.clipboardReady,
+          });
+        } else if (msg.kind === 'file_error') {
+          waiter.reject(new Error(msg.error));
+        }
+      } catch {
+        // ignore malformed message
+      }
+    };
+    notify();
   }
 
   private bindChannelState(channel: RTCDataChannel): void {
@@ -148,13 +208,98 @@ export class ControllerPeer {
     channel.send(JSON.stringify({ type: 'mouse_move', x, y } satisfies RemoteInputEvent));
   }
 
+  async sendFile(file: File, onProgress?: (percent: number) => void): Promise<FileSendResult> {
+    const channel = this.fileChannel;
+    if (!channel || channel.readyState !== 'open') {
+      throw new Error('File transfer channel is not connected yet.');
+    }
+    if (file.size > MAX_FILE_TRANSFER_BYTES) {
+      throw new Error(`File "${file.name}" exceeds 500 MB limit.`);
+    }
+
+    const transferId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const ackPromise = new Promise<FileSendResult>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        if (this.fileAckWaiters.delete(transferId)) {
+          reject(new Error('Timed out waiting for Windows host to save file.'));
+        }
+      }, 30_000);
+      this.fileAckWaiters.set(transferId, {
+        resolve: (res) => {
+          window.clearTimeout(timer);
+          resolve(res);
+        },
+        reject: (err) => {
+          window.clearTimeout(timer);
+          reject(err);
+        },
+      });
+    });
+
+    const startMsg: FileTransferClientMessage = {
+      kind: 'file_start',
+      transferId,
+      name: file.name,
+      size: file.size,
+      mimeType: file.type || 'application/octet-stream',
+    };
+    channel.send(JSON.stringify(startMsg));
+
+    try {
+      let offset = 0;
+      while (offset < file.size) {
+        if (channel.readyState !== 'open') {
+          throw new Error('File channel closed mid-transfer.');
+        }
+        if (channel.bufferedAmount > FILE_HIGH_WATER_BYTES) {
+          await new Promise<void>((resolve) => {
+            const onLow = () => {
+              channel.removeEventListener('bufferedamountlow', onLow);
+              resolve();
+            };
+            channel.addEventListener('bufferedamountlow', onLow);
+          });
+        }
+        const slice = file.slice(offset, offset + FILE_CHUNK_SIZE_BYTES);
+        const buf = await slice.arrayBuffer();
+        channel.send(buf);
+        offset += buf.byteLength;
+        onProgress?.(Math.min(100, Math.round((offset / Math.max(1, file.size)) * 100)));
+      }
+
+      if (file.size === 0) {
+        onProgress?.(100);
+      }
+
+      const endMsg: FileTransferClientMessage = { kind: 'file_end', transferId };
+      channel.send(JSON.stringify(endMsg));
+      return await ackPromise;
+    } catch (err) {
+      if (channel.readyState === 'open') {
+        const abortMsg: FileTransferClientMessage = {
+          kind: 'file_abort',
+          transferId,
+          reason: err instanceof Error ? err.message : 'aborted',
+        };
+        channel.send(JSON.stringify(abortMsg));
+      }
+      this.fileAckWaiters.delete(transferId);
+      throw err;
+    }
+  }
+
   destroy(): void {
     if (this.moveTimer !== null) {
       window.clearTimeout(this.moveTimer);
       this.moveTimer = null;
     }
+    for (const [, waiter] of this.fileAckWaiters) {
+      waiter.reject(new Error('Peer connection closed.'));
+    }
+    this.fileAckWaiters.clear();
     this.unreliableChannel?.close();
     this.reliableChannel?.close();
+    this.fileChannel?.close();
     this.pc.close();
   }
 }

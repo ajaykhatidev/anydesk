@@ -17,6 +17,7 @@ export class ControlGuard {
   constructor(
     private readonly driver: InputDriver,
     private readonly onStateChange?: (info: ControlSessionInfo) => void,
+    private readonly onClipboardSet?: (text: string) => void | Promise<void>,
   ) {}
 
   getSessionInfo(): ControlSessionInfo {
@@ -107,7 +108,7 @@ export class ControlGuard {
         await this.driver.releaseAllKeys();
         break;
       case 'clipboard_set':
-        // Phase 2: clipboard sync
+        await this.onClipboardSet?.(event.text);
         break;
     }
   }

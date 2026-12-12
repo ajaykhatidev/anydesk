@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControlState, MouseButton, RemoteInputEvent } from '@anydesk/shared';
+import type { FileSendResult } from '../webrtc/ControllerPeer';
 import { clientPointToNormalized, computeRenderedVideoRect, normalizeWheelDeltas } from '../lib/videoCoords';
 import { isMacClient, shouldPreventBrowserDefault, translateKeyForWindows } from '../lib/keyTranslate';
 
@@ -8,11 +9,13 @@ interface RemoteControlStageProps {
   controlState: ControlState;
   isControllerActive: boolean;
   dataChannelReady: boolean;
+  fileChannelReady: boolean;
   connectionState: RTCPeerConnectionState | 'new';
   hasTurnConfigured: boolean;
   onRequestControl: () => void;
   onReleaseControl: () => void;
   onSendInput: (event: RemoteInputEvent) => void;
+  onSendFile: (file: File, onProgress?: (percent: number) => void) => Promise<FileSendResult>;
 }
 
 function mapMouseButton(button: number): MouseButton | null {
@@ -27,16 +30,22 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   controlState,
   isControllerActive,
   dataChannelReady,
+  fileChannelReady,
   connectionState,
   hasTurnConfigured,
   onRequestControl,
   onReleaseControl,
   onSendInput,
+  onSendFile,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [mapMacCmdToCtrl, setMapMacCmdToCtrl] = useState<boolean>(() => isMacClient());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -133,7 +142,105 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
       }
     }
     const translated = translateKeyForWindows(e.code, e.key, mapMacCmdToCtrl);
+
+    // Sync browser clipboard text to Windows right before Ctrl+V / Cmd+V executes
+    if (!e.repeat && (e.ctrlKey || e.metaKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
+      void (async () => {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text && text.length <= 100_000) {
+            onSendInput({ type: 'clipboard_set', text });
+          }
+        } catch {
+          // Browser clipboard permission denied — still send KeyV normally
+        }
+        onSendInput({ type: 'key_down', code: translated.code, key: translated.key });
+      })();
+      return;
+    }
+
     onSendInput({ type: 'key_down', code: translated.code, key: translated.key });
+  };
+
+  const handleSyncClipboardText = async () => {
+    if (!isControllerActive) return;
+    let text = '';
+    try {
+      if (navigator.clipboard?.readText) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch {
+      // Fallback to prompt if clipboard read permission is blocked
+    }
+    if (!text) {
+      text = window.prompt('Paste text to copy onto the Windows clipboard:') ?? '';
+    }
+    if (text) {
+      onSendInput({ type: 'clipboard_set', text });
+      setTransferNotice('Clipboard text synced to Windows (press Ctrl+V / ⌘+V to paste).');
+    }
+    stageRef.current?.focus();
+  };
+
+  const transferFiles = async (files: File[]) => {
+    if (!isControllerActive || files.length === 0) return;
+    if (!fileChannelReady) {
+      setTransferNotice('File transfer channel is still connecting.');
+      return;
+    }
+
+    for (const file of files) {
+      try {
+        setTransferNotice(`Sending ${file.name} (0%)...`);
+        const res = await onSendFile(file, (pct) => {
+          setTransferNotice(`Sending ${file.name} (${pct}%)...`);
+        });
+        setTransferNotice(
+          res.clipboardReady
+            ? `Sent ${res.name} → copied to Windows clipboard (press Ctrl+V / ⌘+V to paste).`
+            : `Sent ${res.name} → saved to ${res.savedPath}`,
+        );
+      } catch (err) {
+        setTransferNotice(
+          `Failed sending ${file.name}: ${err instanceof Error ? err.message : 'Unknown error'}`,
+        );
+      }
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isControllerActive) return;
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingFile(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isControllerActive) return;
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isControllerActive) return;
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isControllerActive) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingFile(false);
+    const files = Array.from(e.dataTransfer.files);
+    void transferFiles(files);
+    stageRef.current?.focus();
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -251,6 +358,36 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
               >
                 Task Mgr
               </button>
+              <button
+                type="button"
+                onClick={() => void handleSyncClipboardText()}
+                style={secondaryBtnStyle}
+              >
+                Paste Text
+              </button>
+              <button
+                type="button"
+                disabled={!fileChannelReady}
+                onClick={() => fileInputRef.current?.click()}
+                style={{
+                  ...secondaryBtnStyle,
+                  opacity: fileChannelReady ? 1 : 0.5,
+                  cursor: fileChannelReady ? 'pointer' : 'not-allowed',
+                }}
+              >
+                Send File
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  void transferFiles(files);
+                }}
+              />
             </>
           )}
 
@@ -279,6 +416,38 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
         </div>
       </div>
 
+      {transferNotice && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '8px 14px',
+            borderRadius: 10,
+            background: '#0f172a',
+            border: '1px solid #334155',
+            fontSize: 12,
+            color: '#e2e8f0',
+          }}
+        >
+          <span>{transferNotice}</span>
+          <button
+            type="button"
+            onClick={() => setTransferNotice(null)}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: '#94a3b8',
+              cursor: 'pointer',
+              fontSize: 12,
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Video Stage */}
       <div
         ref={stageRef}
@@ -289,6 +458,10 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         onContextMenu={(e) => {
           if (isControllerActive) e.preventDefault();
         }}
@@ -352,6 +525,32 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           >
             Exit Fullscreen (Esc)
           </button>
+        )}
+
+        {isDraggingFile && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 30,
+              background: 'rgba(15, 23, 42, 0.85)',
+              border: '2px dashed #38bdf8',
+              borderRadius: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'none',
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc' }}>
+              Drop file(s) to send &amp; paste on Windows
+            </div>
+            <div style={{ fontSize: 13, color: '#cbd5e1' }}>
+              Saved to Downloads\AnyDesk-Received &amp; copied to Windows clipboard for Ctrl+V
+            </div>
+          </div>
         )}
 
         {connectionState === 'failed' && (

@@ -23,6 +23,13 @@ export interface AgentBridgeApi {
   ) => Promise<{ decision: 'granted' | 'denied' | 'busy' }>;
   revokeControl: () => Promise<{ ok: boolean }>;
   sendInput: (senderId: string, event: RemoteInputEvent) => void;
+  fileStart: (payload: { senderId: string; transferId: string; name: string; size: number }) => Promise<{ ok: boolean }>;
+  fileChunk: (payload: { senderId: string; transferId: string; chunk: Uint8Array }) => Promise<{ ok: boolean }>;
+  fileEnd: (payload: {
+    senderId: string;
+    transferId: string;
+  }) => Promise<{ transferId: string; name: string; savedPath: string; clipboardReady: boolean }>;
+  fileAbort: (payload: { transferId: string }) => Promise<{ ok: boolean }>;
   getPlatformInfo: () => Promise<{
     platform: string;
     nativeInputActive: boolean;

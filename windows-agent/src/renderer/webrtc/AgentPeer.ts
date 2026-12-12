@@ -1,12 +1,23 @@
 import {
+  DATA_CHANNEL_FILE,
   DATA_CHANNEL_RELIABLE,
   DATA_CHANNEL_UNRELIABLE,
   isValidRemoteInputEvent,
+  type FileTransferAgentMessage,
+  type FileTransferClientMessage,
   type IceCandidateData,
   type RemoteInputEvent,
   type SessionDescriptionData,
 } from '@anydesk/shared';
 import type { Socket } from 'socket.io-client';
+
+export interface FileChannelHandlers {
+  onStart: (senderId: string, msg: Extract<FileTransferClientMessage, { kind: 'file_start' }>) => Promise<void>;
+  onChunk: (senderId: string, transferId: string, chunk: Uint8Array) => Promise<void>;
+  onEnd: (senderId: string, transferId: string) => Promise<{ name: string; savedPath: string; clipboardReady: boolean }>;
+  onAbort: (transferId: string) => Promise<void>;
+  onStatus?: (message: string) => void;
+}
 
 export interface AgentPeerOptions {
   socket: Socket;
@@ -15,6 +26,7 @@ export interface AgentPeerOptions {
   stream: MediaStream;
   iceServers: RTCIceServer[];
   onInput: (senderId: string, event: RemoteInputEvent) => void;
+  fileHandlers?: FileChannelHandlers;
   onConnectionStateChange?: (state: RTCPeerConnectionState) => void;
 }
 
@@ -22,7 +34,10 @@ export class AgentPeer {
   private readonly pc: RTCPeerConnection;
   private readonly unreliableChannel: RTCDataChannel;
   private readonly reliableChannel: RTCDataChannel;
+  private readonly fileChannel: RTCDataChannel;
   private pendingCandidates: IceCandidateData[] = [];
+  private activeFileTransferId: string | null = null;
+  private fileQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: AgentPeerOptions) {
     this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
@@ -41,9 +56,14 @@ export class AgentPeer {
     this.reliableChannel = this.pc.createDataChannel(DATA_CHANNEL_RELIABLE, {
       ordered: true,
     });
+    this.fileChannel = this.pc.createDataChannel(DATA_CHANNEL_FILE, {
+      ordered: true,
+    });
+    this.fileChannel.binaryType = 'arraybuffer';
 
     this.bindChannel(this.unreliableChannel);
     this.bindChannel(this.reliableChannel);
+    this.bindFileChannel(this.fileChannel);
 
     this.pc.onicecandidate = (event) => {
       if (event.candidate) {
@@ -74,6 +94,98 @@ export class AgentPeer {
 
     channel.onclose = () => {
       this.opts.onInput(this.opts.controllerSocketId, { type: 'release_all_keys' });
+    };
+  }
+
+  private sendFileAck(msg: FileTransferAgentMessage): void {
+    if (this.fileChannel.readyState === 'open') {
+      this.fileChannel.send(JSON.stringify(msg));
+    }
+  }
+
+  private bindFileChannel(channel: RTCDataChannel): void {
+    channel.onmessage = (event) => {
+      const handlers = this.opts.fileHandlers;
+      if (!handlers) return;
+
+      this.fileQueue = this.fileQueue.then(async () => {
+        if (typeof event.data === 'string') {
+          let parsed: FileTransferClientMessage;
+          try {
+            parsed = JSON.parse(event.data) as FileTransferClientMessage;
+          } catch {
+            return;
+          }
+
+          if (parsed.kind === 'file_start') {
+            try {
+              this.activeFileTransferId = parsed.transferId;
+              await handlers.onStart(this.opts.controllerSocketId, parsed);
+              handlers.onStatus?.(`Receiving file: ${parsed.name}...`);
+            } catch (err) {
+              this.activeFileTransferId = null;
+              this.sendFileAck({
+                kind: 'file_error',
+                transferId: parsed.transferId,
+                error: err instanceof Error ? err.message : 'Failed to start file transfer.',
+              });
+            }
+          } else if (parsed.kind === 'file_end') {
+            try {
+              const saved = await handlers.onEnd(this.opts.controllerSocketId, parsed.transferId);
+              if (this.activeFileTransferId === parsed.transferId) {
+                this.activeFileTransferId = null;
+              }
+              this.sendFileAck({
+                kind: 'file_saved',
+                transferId: parsed.transferId,
+                name: saved.name,
+                savedPath: saved.savedPath,
+                clipboardReady: saved.clipboardReady,
+              });
+              handlers.onStatus?.(
+                `Saved ${saved.name} (${saved.clipboardReady ? 'copied to clipboard for Ctrl+V' : saved.savedPath})`,
+              );
+            } catch (err) {
+              this.activeFileTransferId = null;
+              this.sendFileAck({
+                kind: 'file_error',
+                transferId: parsed.transferId,
+                error: err instanceof Error ? err.message : 'Failed to finalize file.',
+              });
+            }
+          } else if (parsed.kind === 'file_abort') {
+            if (this.activeFileTransferId === parsed.transferId) {
+              this.activeFileTransferId = null;
+            }
+            await handlers.onAbort(parsed.transferId);
+          }
+          return;
+        }
+
+        if (event.data instanceof ArrayBuffer && this.activeFileTransferId) {
+          const transferId = this.activeFileTransferId;
+          try {
+            await handlers.onChunk(this.opts.controllerSocketId, transferId, new Uint8Array(event.data));
+          } catch (err) {
+            this.activeFileTransferId = null;
+            await handlers.onAbort(transferId);
+            this.sendFileAck({
+              kind: 'file_error',
+              transferId,
+              error: err instanceof Error ? err.message : 'Chunk write failed.',
+            });
+          }
+        }
+      });
+    };
+
+    channel.onclose = () => {
+      if (this.activeFileTransferId) {
+        const id = this.activeFileTransferId;
+        this.activeFileTransferId = null;
+        void this.opts.fileHandlers?.onAbort(id);
+      }
     };
   }
 
@@ -109,6 +221,7 @@ export class AgentPeer {
     this.opts.onInput(this.opts.controllerSocketId, { type: 'release_all_keys' });
     this.unreliableChannel.close();
     this.reliableChannel.close();
+    this.fileChannel.close();
     this.pc.close();
   }
 }
