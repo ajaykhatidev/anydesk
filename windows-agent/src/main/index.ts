@@ -52,11 +52,6 @@ app.whenReady().then(() => {
   controlGuard = new ControlGuard(inputDriver, (session) => {
     const active = session.state === 'granted';
     windowManager.updateTrayMenu(active);
-    if (active) {
-      windowManager.showKillSwitchPill();
-    } else {
-      windowManager.hideKillSwitchPill();
-    }
     windowManager.getMainWindow()?.webContents.send('control:state-changed', session);
   });
 
