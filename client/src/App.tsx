@@ -44,6 +44,8 @@ export const App: React.FC = () => {
   const socketRef = useRef<Socket | null>(null);
   const peerRef = useRef<ControllerPeer | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>([]);
+  const earlyIceCandidatesRef = useRef<Map<string, IceCandidateData[]>>(new Map());
+  const [hasTurnConfigured, setHasTurnConfigured] = useState(false);
 
   const cleanupSession = () => {
     peerRef.current?.destroy();
@@ -69,6 +71,12 @@ export const App: React.FC = () => {
 
     const cleanServerUrl = serverUrl.trim() || window.location.origin;
     iceServersRef.current = await fetchIceServers(cleanServerUrl);
+    setHasTurnConfigured(
+      iceServersRef.current.some((s) =>
+        Array.isArray(s.urls) ? s.urls.some((u) => u.startsWith('turn')) : s.urls.startsWith('turn'),
+      ),
+    );
+    earlyIceCandidatesRef.current.clear();
 
     const socket = io(cleanServerUrl, { transports: ['websocket', 'polling'] });
     socketRef.current = socket;
@@ -104,17 +112,37 @@ export const App: React.FC = () => {
 
     socket.on('webrtc-offer', async (payload: { meetId: string; fromId: string; sdp: SessionDescriptionData }) => {
       peerRef.current?.destroy();
-      const peer = new ControllerPeer(socket, payload.meetId, payload.fromId, iceServersRef.current, {
+      const freshIce = await fetchIceServers(cleanServerUrl);
+      iceServersRef.current = freshIce;
+      setHasTurnConfigured(
+        freshIce.some((s) =>
+          Array.isArray(s.urls) ? s.urls.some((u) => u.startsWith('turn')) : s.urls.startsWith('turn'),
+        ),
+      );
+      const peer = new ControllerPeer(socket, payload.meetId, payload.fromId, freshIce, {
         onStream: (incoming) => setStream(incoming),
         onConnectionStateChange: (state) => setConnectionState(state),
         onDataChannelStateChange: (ready) => setDataChannelReady(ready),
       });
       peerRef.current = peer;
       await peer.handleOffer(payload.sdp);
+      const buffered = earlyIceCandidatesRef.current.get(payload.fromId) ?? [];
+      earlyIceCandidatesRef.current.delete(payload.fromId);
+      for (const cand of buffered) {
+        await peer.addIceCandidate(cand);
+      }
     });
 
-    socket.on('webrtc-ice', async (payload: { candidate: IceCandidateData }) => {
-      await peerRef.current?.addIceCandidate(payload.candidate);
+    socket.on('webrtc-ice', async (payload: { fromId?: string; candidate: IceCandidateData }) => {
+      if (!peerRef.current) {
+        if (payload.fromId) {
+          const list = earlyIceCandidatesRef.current.get(payload.fromId) ?? [];
+          list.push(payload.candidate);
+          earlyIceCandidatesRef.current.set(payload.fromId, list);
+        }
+        return;
+      }
+      await peerRef.current.addIceCandidate(payload.candidate);
     });
 
     socket.on('remote-control-granted', () => {
@@ -375,6 +403,7 @@ export const App: React.FC = () => {
           isControllerActive={isControllerActive}
           dataChannelReady={dataChannelReady}
           connectionState={connectionState}
+          hasTurnConfigured={hasTurnConfigured}
           onRequestControl={handleRequestControl}
           onReleaseControl={handleReleaseControl}
           onSendInput={handleSendInput}

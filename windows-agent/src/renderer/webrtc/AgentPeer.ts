@@ -79,12 +79,12 @@ export class AgentPeer {
 
   async createAndSendOffer(): Promise<void> {
     const offer = await this.pc.createOffer();
-    await this.pc.setLocalDescription(offer);
     this.opts.socket.emit('webrtc-offer', {
       meetId: this.opts.meetId,
       targetId: this.opts.controllerSocketId,
       sdp: offer,
     });
+    await this.pc.setLocalDescription(offer);
   }
 
   async handleAnswer(sdp: SessionDescriptionData): Promise<void> {

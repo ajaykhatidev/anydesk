@@ -91,12 +91,12 @@ export class ControllerPeer {
       }
     }
     const answer = await this.pc.createAnswer();
-    await this.pc.setLocalDescription(answer);
     this.socket.emit('webrtc-answer', {
       meetId: this.meetId,
       targetId: this.agentSocketId,
       sdp: answer,
     });
+    await this.pc.setLocalDescription(answer);
   }
 
   async addIceCandidate(candidate: IceCandidateData): Promise<void> {

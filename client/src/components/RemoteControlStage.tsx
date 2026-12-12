@@ -9,6 +9,7 @@ interface RemoteControlStageProps {
   isControllerActive: boolean;
   dataChannelReady: boolean;
   connectionState: RTCPeerConnectionState | 'new';
+  hasTurnConfigured: boolean;
   onRequestControl: () => void;
   onReleaseControl: () => void;
   onSendInput: (event: RemoteInputEvent) => void;
@@ -27,6 +28,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   isControllerActive,
   dataChannelReady,
   connectionState,
+  hasTurnConfigured,
   onRequestControl,
   onReleaseControl,
   onSendInput,
@@ -162,7 +164,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
       await el.requestFullscreen();
       const nav = navigator as Navigator & { keyboard?: { lock?: (keys?: string[]) => Promise<void> } };
       try {
-        await nav.keyboard?.lock?.(['Tab', 'Escape', 'AltLeft', 'AltRight']);
+        await nav.keyboard?.lock?.(['Tab', 'AltLeft', 'AltRight']);
       } catch {
         // Keyboard lock is optional / Chromium-only
       }
@@ -205,7 +207,8 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
                 : 'View Only'}
           </span>
           <span style={{ fontSize: 12, color: '#9ca3af' }}>
-            WebRTC: {connectionState} · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'}
+            WebRTC: {connectionState} · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'} · TURN:{' '}
+            {hasTurnConfigured ? 'Ready' : 'Off'}
           </span>
         </div>
 
@@ -325,6 +328,30 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
               Start the Windows Agent and join this same Meet ID to begin sharing.
             </p>
           </div>
+        )}
+
+        {isFullscreen && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => void toggleFullscreen()}
+            style={{
+              position: 'absolute',
+              top: 12,
+              right: 12,
+              zIndex: 20,
+              padding: '6px 12px',
+              borderRadius: 8,
+              border: '1px solid #374151',
+              background: 'rgba(17, 24, 39, 0.85)',
+              color: '#f8fafc',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Exit Fullscreen (Esc)
+          </button>
         )}
 
         {connectionState === 'failed' && (

@@ -40,25 +40,28 @@ export function loadConfig(): ServerConfig {
     const turnUrls = process.env.TURN_URL.split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (turnUrls.length > 0) {
+    for (const url of turnUrls) {
       iceServers.push({
-        urls: turnUrls,
+        urls: url,
         username: process.env.TURN_USERNAME || undefined,
         credential: process.env.TURN_CREDENTIAL || undefined,
       });
     }
   } else if (!meteredDomain || !meteredApiKey) {
     // Temporary testing fallback — move to Render env vars and rotate credential after testing
-    iceServers.push({
-      urls: [
-        'turn:global.relay.metered.ca:80',
-        'turn:global.relay.metered.ca:80?transport=tcp',
-        'turn:global.relay.metered.ca:443',
-        'turns:global.relay.metered.ca:443?transport=tcp',
-      ],
-      username: '978bb80d09626dec9b9f97cb',
-      credential: 'ec0kuZn6Md5RHLPs',
-    });
+    const fallbackTurns = [
+      'turn:global.relay.metered.ca:80',
+      'turn:global.relay.metered.ca:80?transport=tcp',
+      'turn:global.relay.metered.ca:443',
+      'turns:global.relay.metered.ca:443?transport=tcp',
+    ];
+    for (const url of fallbackTurns) {
+      iceServers.push({
+        urls: url,
+        username: '978bb80d09626dec9b9f97cb',
+        credential: 'ec0kuZn6Md5RHLPs',
+      });
+    }
   }
 
   return { port, corsOrigins, iceServers, meteredDomain, meteredApiKey };

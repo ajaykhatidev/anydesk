@@ -147,7 +147,13 @@ export const App: React.FC = () => {
       }
     }
 
-    // Create WebRTC offer for newly joined controllers
+    // Create WebRTC offer for newly joined controllers (refresh ICE config in case server TURN updated)
+    const cleanUrl = serverUrl.trim().replace(/\/$/, '');
+    const hasNewController = snapshot.controllers.some((c) => !peersRef.current.has(c.socketId));
+    if (hasNewController && cleanUrl) {
+      iceServersRef.current = await fetchIceServers(cleanUrl);
+    }
+
     for (const ctrl of snapshot.controllers) {
       if (!peersRef.current.has(ctrl.socketId)) {
         const peer = new AgentPeer({
@@ -157,6 +163,9 @@ export const App: React.FC = () => {
           stream,
           iceServers: iceServersRef.current,
           onInput: (senderId, event) => window.agentApi.sendInput(senderId, event),
+          onConnectionStateChange: (state) => {
+            setStatusLog(`WebRTC state (${ctrl.name}): ${state}`);
+          },
         });
         peersRef.current.set(ctrl.socketId, peer);
         await peer.createAndSendOffer();
