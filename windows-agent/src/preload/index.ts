@@ -42,6 +42,11 @@ contextBridge.exposeInMainWorld('agentApi', {
     ipcRenderer.invoke('agent:platform-info'),
   setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('display:set-blackout', enabled),
+  setDisplayBlackoutFromRemote: (
+    enabled: boolean,
+    controllerId: string,
+  ): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('display:set-blackout-remote', { enabled, controllerId }),
   onHostRevoked: (cb: (payload: { revokedControllerId: string | null; reason: string }) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: { revokedControllerId: string | null; reason: string }) => cb(payload);
     ipcRenderer.on('control:revoked-by-host', listener);

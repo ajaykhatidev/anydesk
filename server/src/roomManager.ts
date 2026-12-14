@@ -276,6 +276,29 @@ export class RoomManager {
     return Boolean(meetId && senderRoom === meetId && targetRoom === meetId && fromSocketId !== targetSocketId);
   }
 
+  getDisplayBlackoutTarget(controllerSocketId: string, meetIdInput: string): {
+    ok: boolean;
+    error?: string;
+    agentSocketId?: string;
+  } {
+    const room = this.getValidatedRoomForSocket(controllerSocketId, meetIdInput);
+    if (!room || room.activeControllerId !== controllerSocketId || room.controlState !== 'granted') {
+      return { ok: false, error: 'Active remote control is required.' };
+    }
+    if (!room.agent) return { ok: false, error: 'The host agent is offline.' };
+    return { ok: true, agentSocketId: room.agent.socketId };
+  }
+
+  canSetDisplayBlackout(agentSocketId: string, controllerSocketId: string, meetIdInput: string): boolean {
+    const room = this.getValidatedRoomForSocket(agentSocketId, meetIdInput);
+    return Boolean(
+      room &&
+        room.agent?.socketId === agentSocketId &&
+        room.activeControllerId === controllerSocketId &&
+        room.controlState === 'granted',
+    );
+  }
+
   getRoomSnapshot(meetIdInput: string): RoomStateSnapshot | null {
     const room = this.rooms.get(normalizeMeetId(meetIdInput));
     return room ? this.toSnapshot(room) : null;

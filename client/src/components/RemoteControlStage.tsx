@@ -14,6 +14,8 @@ interface RemoteControlStageProps {
   hasTurnConfigured: boolean;
   onRequestControl: () => void;
   onReleaseControl: () => void;
+  displayBlackout: boolean;
+  onToggleDisplayBlackout: (enabled: boolean) => void;
   onSendInput: (event: RemoteInputEvent) => void;
   onSendFile: (file: File, onProgress?: (percent: number) => void) => Promise<FileSendResult>;
 }
@@ -35,6 +37,8 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   hasTurnConfigured,
   onRequestControl,
   onReleaseControl,
+  displayBlackout,
+  onToggleDisplayBlackout,
   onSendInput,
   onSendFile,
 }) => {
@@ -380,6 +384,18 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
                 style={secondaryBtnStyle}
               >
                 Paste Text
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleDisplayBlackout(!displayBlackout)}
+                style={{
+                  ...secondaryBtnStyle,
+                  borderColor: displayBlackout ? '#16a34a' : undefined,
+                  color: displayBlackout ? '#bbf7d0' : undefined,
+                }}
+                title="Turn the host's physical display off while keeping remote viewing active"
+              >
+                {displayBlackout ? 'Turn Host Screen On' : 'Turn Host Screen Off'}
               </button>
               <button
                 type="button"

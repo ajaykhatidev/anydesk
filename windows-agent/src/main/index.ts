@@ -40,6 +40,7 @@ async function listScreenSources() {
 
 async function triggerPanicRevoke(reason: string): Promise<void> {
   const revokedControllerId = await controlGuard.revoke();
+  displayPower?.restore();
   await fileReceiver?.abortAll();
   windowManager.hideKillSwitchPill();
   windowManager.updateTrayMenu(false);
@@ -109,7 +110,7 @@ app.whenReady().then(() => {
       cancelId: 1,
       title: 'Remote Control Request',
       message: `${payload.controllerName} is requesting full control of your desktop.`,
-      detail: `You can revoke control anytime by pressing ${PANIC_SHORTCUT} or clicking Stop on the floating bar.`,
+      detail: 'The controller can turn your physical display off during the session. You can revoke control anytime with ' + PANIC_SHORTCUT + '; the display will turn back on when control is revoked or hosting stops.',
     });
 
     if (res.response === 0) {
@@ -131,6 +132,19 @@ app.whenReady().then(() => {
       return { ok: false, error: 'Invalid display power setting.' };
     }
     return displayPower.setBlackout(enabled);
+  });
+
+  ipcMain.handle('display:set-blackout-remote', (_event, payload: { enabled: unknown; controllerId: unknown }) => {
+    const session = controlGuard.getSessionInfo();
+    if (
+      typeof payload?.enabled !== 'boolean' ||
+      typeof payload.controllerId !== 'string' ||
+      session.state !== 'granted' ||
+      session.activeControllerId !== payload.controllerId
+    ) {
+      return { ok: false, error: 'Remote control is no longer active.' };
+    }
+    return displayPower.setBlackout(payload.enabled);
   });
 
   ipcMain.on('control:input', (_event, payload: { senderId: string; event: unknown }) => {

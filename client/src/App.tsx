@@ -41,6 +41,7 @@ export const App: React.FC = () => {
   const [connectionState, setConnectionState] = useState<RTCPeerConnectionState | 'new'>('new');
   const [dataChannelReady, setDataChannelReady] = useState(false);
   const [fileChannelReady, setFileChannelReady] = useState(false);
+  const [displayBlackout, setDisplayBlackout] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
   const peerRef = useRef<ControllerPeer | null>(null);
@@ -60,6 +61,7 @@ export const App: React.FC = () => {
     setConnectionState('new');
     setDataChannelReady(false);
     setFileChannelReady(false);
+    setDisplayBlackout(false);
   };
 
   useEffect(() => {
@@ -161,6 +163,16 @@ export const App: React.FC = () => {
       setStatusMsg(`Remote control stopped (${payload.reason ?? 'revoked'}).`);
     });
 
+    socket.on('display-blackout-result', (payload: { enabled: boolean; ok: boolean; error?: string }) => {
+      if (!payload.ok) {
+        setStatusMsg(payload.error ?? 'Could not change the host display.');
+        return;
+      }
+      setDisplayBlackout(payload.enabled);
+      setStatusMsg(payload.enabled ? 'Host display turned off. Remote desktop remains available.' : 'Host display turned on.');
+    });
+    socket.on('remote-control-revoked', () => setDisplayBlackout(false));
+
     socket.on('connect_error', (err) => {
       setStatusMsg(`Signaling connection error: ${err.message}`);
     });
@@ -202,6 +214,17 @@ export const App: React.FC = () => {
   };
 
   const isControllerActive = Boolean(joined && selfId && room?.activeControllerId === selfId && room.controlState === 'granted');
+
+  const handleToggleDisplayBlackout = (enabled: boolean) => {
+    if (!socketRef.current || !room || !isControllerActive) return;
+    socketRef.current.emit(
+      'display-blackout-request',
+      { meetId: room.meetId, enabled },
+      (res: { ok: boolean; error?: string }) => {
+        if (!res.ok) setStatusMsg(res.error ?? 'Could not change the host display.');
+      },
+    );
+  };
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', padding: 20, gap: 16, maxWidth: 1400, margin: '0 auto' }}>
@@ -418,6 +441,8 @@ export const App: React.FC = () => {
           hasTurnConfigured={hasTurnConfigured}
           onRequestControl={handleRequestControl}
           onReleaseControl={handleReleaseControl}
+          displayBlackout={displayBlackout}
+          onToggleDisplayBlackout={handleToggleDisplayBlackout}
           onSendInput={handleSendInput}
           onSendFile={handleSendFile}
         />

@@ -285,7 +285,33 @@ export const App: React.FC = () => {
 
     socket.on('remote-control-revoked', (payload: { reason?: string }) => {
       void window.agentApi.revokeControl();
+      setDisplayBlackout(false);
       setStatusLog(`Remote control ended (${payload.reason ?? 'revoked'}).`);
+    });
+
+    socket.on(
+      'display-blackout-request',
+      async (payload: { meetId: string; controllerId: string; enabled: boolean }) => {
+        const result = await window.agentApi.setDisplayBlackoutFromRemote(payload.enabled, payload.controllerId);
+        if (result.ok) {
+          setDisplayBlackout(payload.enabled);
+          setStatusLog(payload.enabled ? 'Physical display turned off by remote controller.' : 'Physical display turned on by remote controller.');
+        } else {
+          setStatusLog(result.error ?? 'Could not change the physical display power.');
+        }
+        socket.emit('display-blackout-result', {
+          meetId: payload.meetId,
+          controllerId: payload.controllerId,
+          enabled: payload.enabled,
+          ok: result.ok,
+          error: result.error,
+        });
+      },
+    );
+
+    socket.on('disconnect', () => {
+      void window.agentApi.setDisplayBlackout(false);
+      setDisplayBlackout(false);
     });
 
     socket.on('connect_error', (err) => {

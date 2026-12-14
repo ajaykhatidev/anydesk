@@ -232,6 +232,48 @@ export function createSignalingApp(customConfig?: Partial<ServerConfig>): Signal
       io.to(result.room.meetId).emit('room-state', result.room);
     });
 
+    socket.on(
+      'display-blackout-request',
+      (payload: { meetId: string; enabled: boolean }, ack?: (res: { ok: boolean; error?: string }) => void) => {
+        if (!payload?.meetId || typeof payload.enabled !== 'boolean') {
+          ack?.({ ok: false, error: 'Invalid display setting.' });
+          return;
+        }
+        const result = roomManager.getDisplayBlackoutTarget(socket.id, payload.meetId);
+        if (!result.ok || !result.agentSocketId) {
+          ack?.({ ok: false, error: result.error ?? 'Could not change display setting.' });
+          return;
+        }
+        io.to(result.agentSocketId).emit('display-blackout-request', {
+          meetId: payload.meetId,
+          controllerId: socket.id,
+          enabled: payload.enabled,
+        });
+        ack?.({ ok: true });
+      },
+    );
+
+    socket.on(
+      'display-blackout-result',
+      (payload: { meetId: string; controllerId: string; enabled: boolean; ok: boolean; error?: string }) => {
+        if (
+          !payload?.meetId ||
+          !payload.controllerId ||
+          typeof payload.enabled !== 'boolean' ||
+          typeof payload.ok !== 'boolean' ||
+          !roomManager.canSetDisplayBlackout(socket.id, payload.controllerId, payload.meetId)
+        ) {
+          return;
+        }
+        io.to(payload.controllerId).emit('display-blackout-result', {
+          meetId: payload.meetId,
+          enabled: payload.enabled,
+          ok: payload.ok,
+          error: payload.error,
+        });
+      },
+    );
+
     socket.on('disconnect', () => {
       const left = roomManager.leaveRoom(socket.id);
       if (!left || !left.room) return;

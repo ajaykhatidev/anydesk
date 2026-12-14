@@ -37,6 +37,10 @@ export interface AgentBridgeApi {
     displayPowerAvailable: boolean;
   }>;
   setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
+  setDisplayBlackoutFromRemote: (
+    enabled: boolean,
+    controllerId: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   onHostRevoked: (
     cb: (payload: { revokedControllerId: string | null; reason: string }) => void,
   ) => () => void;
