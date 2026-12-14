@@ -110,7 +110,7 @@ app.whenReady().then(() => {
       cancelId: 1,
       title: 'Remote Control Request',
       message: `${payload.controllerName} is requesting full control of your desktop.`,
-      detail: 'The controller can turn your physical display off during the session. You can revoke control anytime with ' + PANIC_SHORTCUT + '; the display will turn back on when control is revoked or hosting stops.',
+      detail: 'The controller can cover your displays with a black screen during the session. Windows stays active and unlocked. You can revoke control anytime with ' + PANIC_SHORTCUT + '; the display will be uncovered when control is revoked or hosting stops.',
     });
 
     if (res.response === 0) {
@@ -183,7 +183,7 @@ app.whenReady().then(() => {
     platform: process.platform,
     nativeInputActive: inputDriver.isNativeActive,
     panicShortcut: PANIC_SHORTCUT,
-    displayPowerAvailable: displayPower.available,
+    displayPowerAvailable: displayPower.isAvailable,
   }));
 });
 
