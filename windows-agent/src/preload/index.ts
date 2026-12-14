@@ -33,8 +33,15 @@ contextBridge.exposeInMainWorld('agentApi', {
   }): Promise<{ transferId: string; name: string; savedPath: string; clipboardReady: boolean }> =>
     ipcRenderer.invoke('file:end', payload),
   fileAbort: (payload: { transferId: string }): Promise<{ ok: boolean }> => ipcRenderer.invoke('file:abort', payload),
-  getPlatformInfo: (): Promise<{ platform: string; nativeInputActive: boolean; panicShortcut: string }> =>
+  getPlatformInfo: (): Promise<{
+    platform: string;
+    nativeInputActive: boolean;
+    panicShortcut: string;
+    displayPowerAvailable: boolean;
+  }> =>
     ipcRenderer.invoke('agent:platform-info'),
+  setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('display:set-blackout', enabled),
   onHostRevoked: (cb: (payload: { revokedControllerId: string | null; reason: string }) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: { revokedControllerId: string | null; reason: string }) => cb(payload);
     ipcRenderer.on('control:revoked-by-host', listener);

@@ -69,7 +69,9 @@ export const App: React.FC = () => {
     platform: string;
     nativeInputActive: boolean;
     panicShortcut: string;
+    displayPowerAvailable: boolean;
   } | null>(null);
+  const [displayBlackout, setDisplayBlackout] = useState(false);
 
   const [online, setOnline] = useState(false);
   const [room, setRoom] = useState<RoomStateSnapshot | null>(null);
@@ -324,6 +326,43 @@ export const App: React.FC = () => {
       <div style={{ padding: '10px 14px', borderRadius: 10, background: '#111827', border: '1px solid #1f2937', fontSize: 13 }}>
         {statusLog}
       </div>
+
+      {platformInfo?.displayPowerAvailable && (
+        <section style={{ padding: 14, borderRadius: 10, background: '#111827', border: '1px solid #1f2937' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Laptop Display</div>
+              <div style={{ marginTop: 4, fontSize: 12, color: '#94a3b8' }}>
+                Turns the physical display off while Windows keeps running. Local keyboard or mouse activity may wake it.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const next = !displayBlackout;
+                const result = await window.agentApi.setDisplayBlackout(next);
+                if (result.ok) {
+                  setDisplayBlackout(next);
+                  setStatusLog(next ? 'Display turned off. Windows is still running.' : 'Display turned on.');
+                } else {
+                  setStatusLog(result.error ?? 'Could not change display power.');
+                }
+              }}
+              style={{
+                padding: '8px 14px',
+                borderRadius: 8,
+                border: '1px solid #374151',
+                background: displayBlackout ? '#166534' : '#1f2937',
+                color: '#f8fafc',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {displayBlackout ? 'Turn Display On' : 'Turn Display Off'}
+            </button>
+          </div>
+        </section>
+      )}
 
       {room?.controlState === 'granted' && (
         <div

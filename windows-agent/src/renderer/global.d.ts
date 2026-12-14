@@ -34,7 +34,9 @@ export interface AgentBridgeApi {
     platform: string;
     nativeInputActive: boolean;
     panicShortcut: string;
+    displayPowerAvailable: boolean;
   }>;
+  setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
   onHostRevoked: (
     cb: (payload: { revokedControllerId: string | null; reason: string }) => void,
   ) => () => void;

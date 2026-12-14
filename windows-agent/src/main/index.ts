@@ -4,6 +4,7 @@ import { WindowsInputDriver } from './input/WindowsInputDriver';
 import { ControlGuard } from './security/controlGuard';
 import { FileReceiver } from './files/fileReceiver';
 import { setWindowsFileClipboard } from './files/winClipboard';
+import { DisplayPower } from './displayPower';
 import { WindowManager } from './windowManager';
 
 const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
@@ -12,6 +13,7 @@ let windowManager: WindowManager;
 let inputDriver: WindowsInputDriver;
 let controlGuard: ControlGuard;
 let fileReceiver: FileReceiver;
+let displayPower: DisplayPower;
 let inputQueue: Promise<void> = Promise.resolve();
 
 async function listScreenSources() {
@@ -50,6 +52,7 @@ async function triggerPanicRevoke(reason: string): Promise<void> {
 
 app.whenReady().then(() => {
   inputDriver = new WindowsInputDriver((pt) => screen.dipToScreenPoint(pt));
+  displayPower = new DisplayPower();
 
   windowManager = new WindowManager(() => {
     void triggerPanicRevoke('tray_or_pill');
@@ -123,6 +126,13 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
+  ipcMain.handle('display:set-blackout', (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') {
+      return { ok: false, error: 'Invalid display power setting.' };
+    }
+    return displayPower.setBlackout(enabled);
+  });
+
   ipcMain.on('control:input', (_event, payload: { senderId: string; event: unknown }) => {
     inputQueue = inputQueue
       .then(() => controlGuard.handleInput(payload.senderId, payload.event))
@@ -159,11 +169,13 @@ app.whenReady().then(() => {
     platform: process.platform,
     nativeInputActive: inputDriver.isNativeActive,
     panicShortcut: PANIC_SHORTCUT,
+    displayPowerAvailable: displayPower.available,
   }));
 });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  displayPower?.restore();
   void inputDriver?.releaseAllKeys();
   windowManager?.destroy();
 });
