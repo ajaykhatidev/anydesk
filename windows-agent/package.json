@@ -34,8 +34,9 @@
     "vite": "^6.1.0"
   },
   "build": {
-    "appId": "com.anydesk.windowsagent",
-    "productName": "AnyDesk Windows Agent",
+    "appId": "com.anydesk.desktopagent",
+    "productName": "AnyDesk Desktop Agent",
+    "afterPack": "./scripts/afterPack.cjs",
     "directories": {
       "output": "release"
     },
@@ -67,6 +68,8 @@
     },
     "mac": {
       "category": "public.app-category.utilities",
+      "gatekeeperAssess": false,
+      "hardenedRuntime": false,
       "artifactName": "AnyDesk-Mac-Agent-${arch}.${ext}",
       "target": [
         {
