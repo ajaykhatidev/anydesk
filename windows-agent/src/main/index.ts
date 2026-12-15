@@ -243,6 +243,11 @@ app.whenReady().then(() => {
     }
     return { accessibility, screenRecording };
   });
+
+  ipcMain.handle('agent:restart', () => {
+    app.relaunch();
+    app.exit(0);
+  });
 });
 
 app.on('will-quit', () => {

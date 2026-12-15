@@ -72,6 +72,7 @@ export const App: React.FC = () => {
     displayPowerAvailable: boolean;
   } | null>(null);
   const [macPerms, setMacPerms] = useState<{ accessibility: boolean; screenRecording: string } | null>(null);
+  const [macRestartNeeded, setMacRestartNeeded] = useState(false);
 
   const [online, setOnline] = useState(false);
   const [room, setRoom] = useState<RoomStateSnapshot | null>(null);
@@ -93,6 +94,20 @@ export const App: React.FC = () => {
         bounds: list[0].bounds,
         scaleFactor: list[0].scaleFactor,
       });
+    }
+  };
+
+  const recheckMacPermissions = async () => {
+    // Refresh the screen-capture subsystem first so macOS can apply any
+    // permission change made in System Settings before we read its status.
+    try {
+      await refreshSources();
+    } finally {
+      const permissions = await window.agentApi.getMacPermissions();
+      setMacPerms(permissions);
+      if (permissions.accessibility && permissions.screenRecording === 'granted') {
+        setMacRestartNeeded(true);
+      }
     }
   };
 
@@ -375,7 +390,8 @@ export const App: React.FC = () => {
         {statusLog}
       </div>
 
-      {platformInfo?.platform === 'darwin' && macPerms && (!macPerms.accessibility || macPerms.screenRecording !== 'granted') && (
+      {platformInfo?.platform === 'darwin' && macPerms && (
+        (!macPerms.accessibility || macPerms.screenRecording !== 'granted' || macRestartNeeded) && (
         <div
           style={{
             padding: '12px 14px',
@@ -390,14 +406,40 @@ export const App: React.FC = () => {
           }}
         >
           <div style={{ fontSize: 12, color: '#fef3c7', lineHeight: 1.5 }}>
-            <strong>macOS Permissions Required:</strong>{' '}
-            Screen Recording: <strong>{macPerms.screenRecording}</strong> · Accessibility:{' '}
-            <strong>{macPerms.accessibility ? 'granted' : 'missing'}</strong>
+            {macRestartNeeded && macPerms.accessibility && macPerms.screenRecording === 'granted' ? (
+              <><strong>Permissions granted.</strong> Restart the agent to apply them.</>
+            ) : (
+              <>
+                <strong>macOS Permissions Required:</strong>{' '}
+                Screen Recording: <strong>{macPerms.screenRecording}</strong> · Accessibility:{' '}
+                <strong>{macPerms.accessibility ? 'granted' : 'missing'}</strong>
+                <div>After changing permissions in System Settings, restart the agent to apply them.</div>
+              </>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
+            {macRestartNeeded && <button
+              type="button"
+              onClick={() => void window.agentApi.restartAgent()}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1px solid #78350f',
+                background: '#1f2937',
+                color: '#fef3c7',
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              Restart Agent
+            </button>}
             <button
               type="button"
-              onClick={() => void window.agentApi.requestMacPermissions().then(setMacPerms)}
+              onClick={async () => {
+                await window.agentApi.requestMacPermissions();
+                setMacRestartNeeded(true);
+                await recheckMacPermissions();
+              }}
               style={{
                 padding: '6px 12px',
                 borderRadius: 8,
@@ -413,10 +455,7 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
-                void window.agentApi.getMacPermissions().then(setMacPerms);
-                void refreshSources();
-              }}
+              onClick={() => void recheckMacPermissions()}
               style={{
                 padding: '6px 10px',
                 borderRadius: 8,
@@ -431,7 +470,7 @@ export const App: React.FC = () => {
             </button>
           </div>
         </div>
-      )}
+      ))}
 
       {room?.controlState === 'granted' && (
         <div

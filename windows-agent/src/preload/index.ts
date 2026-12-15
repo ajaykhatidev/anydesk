@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('agentApi', {
     accessibility: boolean;
     screenRecording: string;
   }> => ipcRenderer.invoke('agent:request-mac-permissions'),
+  restartAgent: (): Promise<void> => ipcRenderer.invoke('agent:restart'),
   setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('display:set-blackout', enabled),
   setDisplayBlackoutFromRemote: (

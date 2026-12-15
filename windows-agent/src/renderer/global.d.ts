@@ -45,6 +45,7 @@ export interface AgentBridgeApi {
     accessibility: boolean;
     screenRecording: string;
   }>;
+  restartAgent: () => Promise<void>;
   setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
   setDisplayBlackoutFromRemote: (
     enabled: boolean,
