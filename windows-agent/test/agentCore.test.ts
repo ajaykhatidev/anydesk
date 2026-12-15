@@ -36,6 +36,11 @@ test('ControlGuard blocks input until consent is granted and matches controllerI
   await guard.revoke();
   assert.deepEqual(driver.getPressedKeysSnapshot(), []);
   assert.equal(await guard.handleInput('ctrl-1', { type: 'mouse_move', x: 0.5, y: 0.5 }), false);
+
+  // Re-request and grant after revoke works cleanly
+  assert.equal(guard.registerIncomingRequest('ctrl-1', 'Mac'), true);
+  assert.equal(guard.grant('ctrl-1'), true);
+  assert.equal(await guard.handleInput('ctrl-1', { type: 'mouse_move', x: 0.2, y: 0.2 }), true);
 });
 
 test('mapNormalizedToVirtualDesktop handles mixed-DPI secondary monitor bounds', () => {

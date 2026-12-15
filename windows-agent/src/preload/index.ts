@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('agentApi', {
   promptControlConsent: (controllerId: string, controllerName: string): Promise<{ decision: 'granted' | 'denied' | 'busy' }> =>
     ipcRenderer.invoke('control:request-received', { controllerId, controllerName }),
   revokeControl: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('control:revoke'),
+  syncControlRevoked: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('control:sync-revoked'),
   sendInput: (senderId: string, event: RemoteInputEvent): void => {
     ipcRenderer.send('control:input', { senderId, event });
   },

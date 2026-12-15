@@ -134,7 +134,7 @@ export const App: React.FC = () => {
 
     socketRef.current?.disconnect();
     socketRef.current = null;
-    void window.agentApi.revokeControl();
+    void window.agentApi.syncControlRevoked();
 
     setOnline(false);
     setRoom(null);
@@ -277,22 +277,36 @@ export const App: React.FC = () => {
       setStatusLog(`Incoming control request from ${payload.controller.name}...`);
       const res = await window.agentApi.promptControlConsent(payload.controller.socketId, payload.controller.name);
       if (res.decision === 'granted') {
-        socket.emit('remote-control-grant', {
-          meetId: payload.meetId,
-          controllerId: payload.controller.socketId,
-        });
-        setStatusLog(`Control granted to ${payload.controller.name}.`);
+        socket.emit(
+          'remote-control-grant',
+          {
+            meetId: payload.meetId,
+            controllerId: payload.controller.socketId,
+          },
+          (ack?: { ok: boolean; error?: string }) => {
+            if (ack && !ack.ok) {
+              void window.agentApi.syncControlRevoked();
+              setStatusLog(ack.error ?? 'Failed to grant remote control.');
+            } else {
+              setStatusLog(`Control granted to ${payload.controller.name}.`);
+            }
+          },
+        );
       } else {
         socket.emit('remote-control-deny', {
           meetId: payload.meetId,
           controllerId: payload.controller.socketId,
         });
-        setStatusLog(`Denied control request from ${payload.controller.name}.`);
+        setStatusLog(
+          res.decision === 'busy'
+            ? 'Another consent prompt is already open.'
+            : `Denied control request from ${payload.controller.name}.`,
+        );
       }
     });
 
     socket.on('remote-control-revoked', (payload: { reason?: string }) => {
-      void window.agentApi.revokeControl();
+      void window.agentApi.syncControlRevoked();
       setStatusLog(`Remote control ended (${payload.reason ?? 'revoked'}).`);
     });
 

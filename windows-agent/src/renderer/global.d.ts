@@ -22,6 +22,7 @@ export interface AgentBridgeApi {
     controllerName: string,
   ) => Promise<{ decision: 'granted' | 'denied' | 'busy' }>;
   revokeControl: () => Promise<{ ok: boolean }>;
+  syncControlRevoked: () => Promise<{ ok: boolean }>;
   sendInput: (senderId: string, event: RemoteInputEvent) => void;
   fileStart: (payload: { senderId: string; transferId: string; name: string; size: number }) => Promise<{ ok: boolean }>;
   fileChunk: (payload: { senderId: string; transferId: string; chunk: Uint8Array }) => Promise<{ ok: boolean }>;

@@ -17,6 +17,7 @@ let controlGuard: ControlGuard;
 let fileReceiver: FileReceiver;
 let displayPower: DisplayPower;
 let inputQueue: Promise<void> = Promise.resolve();
+let isConsentPromptOpen = false;
 
 function getMacPermissions() {
   if (process.platform !== 'darwin') {
@@ -48,6 +49,14 @@ async function listScreenSources() {
       thumbnailDataUrl: src.thumbnail.toDataURL(),
     };
   });
+}
+
+async function syncLocalRevokeOnly(): Promise<void> {
+  await controlGuard.revoke();
+  displayPower?.restore();
+  await fileReceiver?.abortAll();
+  windowManager.hideKillSwitchPill();
+  windowManager.updateTrayMenu(false);
 }
 
 async function triggerPanicRevoke(reason: string): Promise<void> {
@@ -106,39 +115,57 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('control:request-received', async (_event, payload: { controllerId: string; controllerName: string }) => {
+    if (isConsentPromptOpen) {
+      return { decision: 'busy' as const };
+    }
     const accepted = controlGuard.registerIncomingRequest(payload.controllerId, payload.controllerName);
     if (!accepted) {
       return { decision: 'busy' as const };
     }
 
-    const win = windowManager.getMainWindow();
-    if (win) {
-      win.show();
-      win.focus();
+    isConsentPromptOpen = true;
+    try {
+      const win = windowManager.getMainWindow();
+      if (process.platform === 'darwin') {
+        app.focus({ steal: true });
+      }
+      if (win) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.moveTop();
+        win.focus();
+      }
+
+      // Native OS consent prompt ensures user explicitly approves control in main process
+      const res = await dialog.showMessageBox(win ?? undefined!, {
+        type: 'question',
+        buttons: ['Allow Control', 'Deny'],
+        defaultId: 1,
+        cancelId: 1,
+        title: 'Remote Control Request',
+        message: `${payload.controllerName} is requesting full control of your desktop.`,
+        detail: 'The controller can cover your displays with a black screen during the session. Windows stays active and unlocked. You can revoke control anytime with ' + PANIC_SHORTCUT + '; the display will be uncovered when control is revoked or hosting stops.',
+      });
+
+      if (res.response === 0) {
+        controlGuard.grant(payload.controllerId);
+        return { decision: 'granted' as const };
+      }
+
+      controlGuard.deny(payload.controllerId);
+      return { decision: 'denied' as const };
+    } finally {
+      isConsentPromptOpen = false;
     }
-
-    // Native OS consent prompt ensures user explicitly approves control in main process
-    const res = await dialog.showMessageBox(win ?? undefined!, {
-      type: 'question',
-      buttons: ['Allow Control', 'Deny'],
-      defaultId: 1,
-      cancelId: 1,
-      title: 'Remote Control Request',
-      message: `${payload.controllerName} is requesting full control of your desktop.`,
-      detail: 'The controller can cover your displays with a black screen during the session. Windows stays active and unlocked. You can revoke control anytime with ' + PANIC_SHORTCUT + '; the display will be uncovered when control is revoked or hosting stops.',
-    });
-
-    if (res.response === 0) {
-      controlGuard.grant(payload.controllerId);
-      return { decision: 'granted' as const };
-    }
-
-    controlGuard.deny(payload.controllerId);
-    return { decision: 'denied' as const };
   });
 
   ipcMain.handle('control:revoke', async () => {
     await triggerPanicRevoke('host_revoked');
+    return { ok: true };
+  });
+
+  ipcMain.handle('control:sync-revoked', async () => {
+    await syncLocalRevokeOnly();
     return { ok: true };
   });
 

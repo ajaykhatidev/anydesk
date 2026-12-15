@@ -71,6 +71,36 @@ test('Signaling server handles room join, ice-config, and remote control grant/r
     assert.equal(revokeAck.ok, true);
     const revoked = await revokedPromise;
     assert.equal(revoked.reason, 'panic_shortcut');
+
+    // Controller releases and immediately re-requests control -> agent can grant again
+    const req2Promise = new Promise<{ controller: { socketId: string } }>((resolve) => {
+      agent.once('remote-control-request', resolve);
+    });
+    const req2Ack = await new Promise<{ ok: boolean }>((resolve) => {
+      controller.emit('remote-control-request', { meetId: 'TEST-99' }, resolve);
+    });
+    assert.equal(req2Ack.ok, true);
+    const req2Event = await req2Promise;
+    assert.equal(req2Event.controller.socketId, ctrlJoin.selfId);
+
+    const granted2Promise = new Promise<{ controllerId: string }>((resolve) => {
+      controller.once('remote-control-granted', resolve);
+    });
+    const grant2Ack = await new Promise<{ ok: boolean }>((resolve) => {
+      agent.emit('remote-control-grant', { meetId: 'TEST-99', controllerId: ctrlJoin.selfId }, resolve);
+    });
+    assert.equal(grant2Ack.ok, true);
+    assert.equal((await granted2Promise).controllerId, ctrlJoin.selfId);
+
+    // Controller releases via remote-control-revoke, then requests a third time
+    const relAck = await new Promise<{ ok: boolean }>((resolve) => {
+      controller.emit('remote-control-revoke', { meetId: 'TEST-99', reason: 'controller_released' }, resolve);
+    });
+    assert.equal(relAck.ok, true);
+    const req3Ack = await new Promise<{ ok: boolean }>((resolve) => {
+      controller.emit('remote-control-request', { meetId: 'TEST-99' }, resolve);
+    });
+    assert.equal(req3Ack.ok, true);
   } finally {
     agent.disconnect();
     controller.disconnect();
