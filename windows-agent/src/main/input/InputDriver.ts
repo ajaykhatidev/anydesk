@@ -14,6 +14,7 @@ export interface TargetDisplayInfo {
 }
 
 export interface InputDriver {
+  readonly isNativeActive: boolean;
   setTargetDisplay(display: TargetDisplayInfo): void;
   moveMouse(nx: number, ny: number): Promise<void>;
   mouseDown(button: MouseButton, nx: number, ny: number): Promise<void>;

@@ -33,16 +33,30 @@ export function isMacClient(): boolean {
   return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 }
 
+export function translateKeyForHost(
+  code: string,
+  key: string,
+  mapCmdCtrl: boolean,
+  hostPlatform?: string,
+): TranslatedKey {
+  if (mapCmdCtrl) {
+    if (hostPlatform === 'darwin') {
+      if (code === 'ControlLeft') return { code: 'MetaLeft', key: 'Meta' };
+      if (code === 'ControlRight') return { code: 'MetaRight', key: 'Meta' };
+    } else {
+      if (code === 'MetaLeft') return { code: 'ControlLeft', key: 'Control' };
+      if (code === 'MetaRight') return { code: 'ControlRight', key: 'Control' };
+    }
+  }
+  return { code, key };
+}
+
 export function translateKeyForWindows(
   code: string,
   key: string,
   mapMacCmdToCtrl: boolean,
 ): TranslatedKey {
-  if (mapMacCmdToCtrl) {
-    if (code === 'MetaLeft') return { code: 'ControlLeft', key: 'Control' };
-    if (code === 'MetaRight') return { code: 'ControlRight', key: 'Control' };
-  }
-  return { code, key };
+  return translateKeyForHost(code, key, mapMacCmdToCtrl, 'win32');
 }
 
 export function shouldPreventBrowserDefault(code: string, ctrlOrMeta: boolean): boolean {

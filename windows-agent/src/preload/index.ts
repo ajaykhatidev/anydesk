@@ -40,6 +40,14 @@ contextBridge.exposeInMainWorld('agentApi', {
     displayPowerAvailable: boolean;
   }> =>
     ipcRenderer.invoke('agent:platform-info'),
+  getMacPermissions: (): Promise<{
+    accessibility: boolean;
+    screenRecording: string;
+  }> => ipcRenderer.invoke('agent:mac-permissions'),
+  requestMacPermissions: (): Promise<{
+    accessibility: boolean;
+    screenRecording: string;
+  }> => ipcRenderer.invoke('agent:request-mac-permissions'),
   setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('display:set-blackout', enabled),
   setDisplayBlackoutFromRemote: (

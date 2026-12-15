@@ -107,6 +107,7 @@ export function createSignalingApp(customConfig?: Partial<ServerConfig>): Signal
         name: typeof payload.name === 'string' ? payload.name : '',
         role: payload.role,
         pin: typeof payload.pin === 'string' ? payload.pin : undefined,
+        platform: typeof payload.platform === 'string' ? payload.platform : undefined,
       });
 
       if (!result.ok || !result.room) {

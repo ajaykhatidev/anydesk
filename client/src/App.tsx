@@ -8,6 +8,7 @@ import type {
   SessionDescriptionData,
 } from '@anydesk/shared';
 import { fetchIceServers } from './lib/ice';
+import { detectMacArch, detectVisitorOs, type VisitorOs } from './lib/platform';
 import { ControllerPeer, type FileSendResult } from './webrtc/ControllerPeer';
 import { RemoteControlStage } from './components/RemoteControlStage';
 
@@ -18,6 +19,14 @@ const AGENT_PORTABLE_URL =
 const AGENT_SETUP_URL =
   import.meta.env.VITE_AGENT_SETUP_URL?.trim() ||
   'https://github.com/ajaykhatidev/anydesk/releases/latest/download/AnyDesk-Windows-Agent-Setup.exe';
+
+const AGENT_MAC_ARM64_URL =
+  import.meta.env.VITE_AGENT_MAC_ARM64_URL?.trim() ||
+  'https://github.com/ajaykhatidev/anydesk/releases/latest/download/AnyDesk-Mac-Agent-arm64.dmg';
+
+const AGENT_MAC_X64_URL =
+  import.meta.env.VITE_AGENT_MAC_X64_URL?.trim() ||
+  'https://github.com/ajaykhatidev/anydesk/releases/latest/download/AnyDesk-Mac-Agent-x64.dmg';
 
 function getDefaultServerUrl(): string {
   const envUrl = import.meta.env.VITE_SIGNALING_URL?.trim();
@@ -48,6 +57,15 @@ export const App: React.FC = () => {
   const iceServersRef = useRef<RTCIceServer[]>([]);
   const earlyIceCandidatesRef = useRef<Map<string, IceCandidateData[]>>(new Map());
   const [hasTurnConfigured, setHasTurnConfigured] = useState(false);
+  const [visitorOs] = useState<VisitorOs>(() => detectVisitorOs());
+  const [macArch, setMacArch] = useState<'arm64' | 'x64'>('arm64');
+  const [showAllOsDownloads, setShowAllOsDownloads] = useState(false);
+
+  useEffect(() => {
+    if (visitorOs === 'mac') {
+      void detectMacArch().then(setMacArch);
+    }
+  }, [visitorOs]);
 
   const cleanupSession = () => {
     peerRef.current?.destroy();
@@ -234,7 +252,7 @@ export const App: React.FC = () => {
             AnyDesk Web Controller
           </h1>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#94a3b8' }}>
-            Control a Windows 10/11 desktop directly from your browser over WebRTC
+            Control a Windows or Mac desktop directly from your browser over WebRTC
           </p>
         </div>
 
@@ -261,7 +279,13 @@ export const App: React.FC = () => {
           </div>
         ) : (
           <a
-            href={AGENT_PORTABLE_URL}
+            href={
+              visitorOs === 'mac'
+                ? macArch === 'x64'
+                  ? AGENT_MAC_X64_URL
+                  : AGENT_MAC_ARM64_URL
+                : AGENT_PORTABLE_URL
+            }
             style={{
               padding: '8px 14px',
               borderRadius: 8,
@@ -273,7 +297,7 @@ export const App: React.FC = () => {
               textDecoration: 'none',
             }}
           >
-            Download Windows Agent (.exe)
+            {visitorOs === 'mac' ? 'Download Mac Agent (.dmg)' : 'Download Windows Agent (.exe)'}
           </a>
         )}
       </header>
@@ -389,45 +413,109 @@ export const App: React.FC = () => {
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 14, fontWeight: 600, color: '#f8fafc' }}>
-              Need to share a Windows 10/11 PC?
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ fontSize: 14, fontWeight: 600, color: '#f8fafc' }}>
+                {visitorOs === 'mac' && !showAllOsDownloads
+                  ? 'Share this Mac screen?'
+                  : visitorOs === 'windows' && !showAllOsDownloads
+                    ? 'Share this Windows 10/11 PC?'
+                    : 'Download Desktop Agent'}
+              </div>
+              {visitorOs !== 'other' && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllOsDownloads((prev) => !prev)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#94a3b8',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  {showAllOsDownloads
+                    ? `Show ${visitorOs === 'mac' ? 'Mac' : 'Windows'} only`
+                    : visitorOs === 'mac'
+                      ? 'Need Windows (.exe)?'
+                      : 'Need Mac (.dmg)?'}
+                </button>
+              )}
             </div>
             <p style={{ margin: 0, fontSize: 12, color: '#94a3b8', lineHeight: 1.5 }}>
-              Download and open the Windows Agent on the target PC, then enter its Meet ID and PIN above.
+              Download and open the Agent on the computer you want to control, then enter its Meet ID and PIN above.
             </p>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <a
-                href={AGENT_PORTABLE_URL}
-                style={{
-                  flex: 1,
-                  textAlign: 'center',
-                  padding: '9px 12px',
-                  borderRadius: 8,
-                  background: '#059669',
-                  color: '#fff',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  textDecoration: 'none',
-                }}
-              >
-                Download Portable (.exe)
-              </a>
-              <a
-                href={AGENT_SETUP_URL}
-                style={{
-                  padding: '9px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #374151',
-                  background: '#1f2937',
-                  color: '#e5e7eb',
-                  fontSize: 13,
-                  fontWeight: 500,
-                  textDecoration: 'none',
-                }}
-              >
-                Installer (.exe)
-              </a>
-            </div>
+            {(visitorOs === 'windows' || visitorOs === 'other' || showAllOsDownloads) && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <a
+                  href={AGENT_PORTABLE_URL}
+                  style={{
+                    flex: 1,
+                    textAlign: 'center',
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    background: '#059669',
+                    color: '#fff',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  Windows Portable (.exe)
+                </a>
+                <a
+                  href={AGENT_SETUP_URL}
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    border: '1px solid #374151',
+                    background: '#1f2937',
+                    color: '#e5e7eb',
+                    fontSize: 13,
+                    fontWeight: 500,
+                    textDecoration: 'none',
+                  }}
+                >
+                  Win Installer (.exe)
+                </a>
+              </div>
+            )}
+            {(visitorOs === 'mac' || visitorOs === 'other' || showAllOsDownloads) && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <a
+                  href={AGENT_MAC_ARM64_URL}
+                  style={{
+                    flex: 1,
+                    textAlign: 'center',
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    background: macArch === 'arm64' ? '#059669' : '#1e293b',
+                    border: macArch === 'arm64' ? 'none' : '1px solid #374151',
+                    color: '#fff',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                  }}
+                >
+                  Mac Apple Silicon (.dmg)
+                </a>
+                <a
+                  href={AGENT_MAC_X64_URL}
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: 8,
+                    border: macArch === 'x64' ? 'none' : '1px solid #374151',
+                    background: macArch === 'x64' ? '#059669' : '#1f2937',
+                    color: '#fff',
+                    fontSize: 13,
+                    fontWeight: macArch === 'x64' ? 600 : 500,
+                    textDecoration: 'none',
+                  }}
+                >
+                  Mac Intel (.dmg)
+                </a>
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -439,6 +527,7 @@ export const App: React.FC = () => {
           fileChannelReady={fileChannelReady}
           connectionState={connectionState}
           hasTurnConfigured={hasTurnConfigured}
+          hostPlatform={room?.agent?.platform}
           onRequestControl={handleRequestControl}
           onReleaseControl={handleReleaseControl}
           displayBlackout={displayBlackout}

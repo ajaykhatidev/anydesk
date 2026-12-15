@@ -11,6 +11,7 @@
     "dev:renderer": "vite",
     "start": "npm run build && electron .",
     "pack:win": "npm run build && electron-builder --win --publish never",
+    "pack:mac": "npm run build && electron-builder --mac --arm64 --x64 --publish never",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
@@ -63,6 +64,24 @@
       "artifactName": "AnyDesk-Windows-Agent-Setup.exe",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "category": "public.app-category.utilities",
+      "artifactName": "AnyDesk-Mac-Agent-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["arm64", "x64"]
+        }
+      ],
+      "extendInfo": {
+        "NSScreenCaptureUsageDescription": "AnyDesk Mac Agent needs Screen Recording permission to share your desktop.",
+        "NSAppleEventsUsageDescription": "AnyDesk Mac Agent needs permission to copy received files to Finder clipboard."
+      }
     }
   }
 }

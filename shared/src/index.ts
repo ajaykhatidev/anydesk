@@ -56,6 +56,7 @@ export interface ParticipantInfo {
   socketId: string;
   name: string;
   role: ParticipantRole;
+  platform?: string;
 }
 
 export interface RoomStateSnapshot {
@@ -73,6 +74,7 @@ export interface JoinRoomPayload {
   name: string;
   role: ParticipantRole;
   pin?: string;
+  platform?: string;
 }
 
 export interface JoinRoomAck {

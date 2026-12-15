@@ -1,4 +1,4 @@
-name: Build Windows Agent
+name: Build Desktop Agents (Windows & Mac)
 
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
           VITE_SIGNALING_URL: https://anydesk-ymyo.onrender.com
         run: npm --prefix windows-agent run pack:win
 
-      - name: Upload workflow artifact
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-agent-exe
@@ -49,12 +49,61 @@ jobs:
             windows-agent/release/AnyDesk-Windows-Agent-Portable.exe
             windows-agent/release/AnyDesk-Windows-Agent-Setup.exe
 
-      - name: Publish GitHub Release
+  build-mac:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install and build @anydesk/shared
+        run: |
+          npm --prefix shared ci
+          npm --prefix shared run build
+
+      - name: Install and test mac-agent
+        run: |
+          npm --prefix windows-agent ci
+          npm --prefix windows-agent test
+
+      - name: Build macOS DMG packages
+        env:
+          VITE_SIGNALING_URL: https://anydesk-ymyo.onrender.com
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm --prefix windows-agent run pack:mac
+
+      - name: Upload Mac artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-agent-dmg
+          path: |
+            windows-agent/release/AnyDesk-Mac-Agent-arm64.dmg
+            windows-agent/release/AnyDesk-Mac-Agent-x64.dmg
+
+  publish-release:
+    needs: [build-windows, build-mac]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish unified GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: agent-v0.1.${{ github.run_number }}
-          name: Windows Agent v0.1.${{ github.run_number }}
+          name: Desktop Agents v0.1.${{ github.run_number }}
           make_latest: true
           files: |
-            windows-agent/release/AnyDesk-Windows-Agent-Portable.exe
-            windows-agent/release/AnyDesk-Windows-Agent-Setup.exe
+            artifacts/AnyDesk-Windows-Agent-Portable.exe
+            artifacts/AnyDesk-Windows-Agent-Setup.exe
+            artifacts/AnyDesk-Mac-Agent-arm64.dmg
+            artifacts/AnyDesk-Mac-Agent-x64.dmg

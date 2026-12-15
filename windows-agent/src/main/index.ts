@@ -1,20 +1,32 @@
 import path from 'node:path';
-import { app, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, screen } from 'electron';
+import { app, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } from 'electron';
+import type { InputDriver } from './input/InputDriver';
+import { MacInputDriver } from './input/MacInputDriver';
 import { WindowsInputDriver } from './input/WindowsInputDriver';
 import { ControlGuard } from './security/controlGuard';
 import { FileReceiver } from './files/fileReceiver';
-import { setWindowsFileClipboard } from './files/winClipboard';
+import { setOsFileClipboard } from './files/winClipboard';
 import { DisplayPower } from './displayPower';
 import { WindowManager } from './windowManager';
 
 const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
 
 let windowManager: WindowManager;
-let inputDriver: WindowsInputDriver;
+let inputDriver: InputDriver;
 let controlGuard: ControlGuard;
 let fileReceiver: FileReceiver;
 let displayPower: DisplayPower;
 let inputQueue: Promise<void> = Promise.resolve();
+
+function getMacPermissions() {
+  if (process.platform !== 'darwin') {
+    return { accessibility: true, screenRecording: 'granted' as const };
+  }
+  return {
+    accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+    screenRecording: systemPreferences.getMediaAccessStatus('screen'),
+  };
+}
 
 async function listScreenSources() {
   const sources = await desktopCapturer.getSources({
@@ -52,7 +64,10 @@ async function triggerPanicRevoke(reason: string): Promise<void> {
 }
 
 app.whenReady().then(() => {
-  inputDriver = new WindowsInputDriver((pt) => screen.dipToScreenPoint(pt));
+  inputDriver =
+    process.platform === 'darwin'
+      ? new MacInputDriver()
+      : new WindowsInputDriver((pt) => screen.dipToScreenPoint(pt));
   displayPower = new DisplayPower();
 
   windowManager = new WindowManager(() => {
@@ -72,7 +87,7 @@ app.whenReady().then(() => {
   );
 
   const receivedDir = path.join(app.getPath('downloads'), 'AnyDesk-Received');
-  fileReceiver = new FileReceiver(receivedDir, controlGuard, setWindowsFileClipboard);
+  fileReceiver = new FileReceiver(receivedDir, controlGuard, setOsFileClipboard);
 
   windowManager.createMainWindow();
   windowManager.createTray();
@@ -185,6 +200,22 @@ app.whenReady().then(() => {
     panicShortcut: PANIC_SHORTCUT,
     displayPowerAvailable: displayPower.isAvailable,
   }));
+
+  ipcMain.handle('agent:mac-permissions', () => getMacPermissions());
+
+  ipcMain.handle('agent:request-mac-permissions', async () => {
+    if (process.platform !== 'darwin') {
+      return { accessibility: true, screenRecording: 'granted' as const };
+    }
+    const accessibility = systemPreferences.isTrustedAccessibilityClient(true);
+    const screenRecording = systemPreferences.getMediaAccessStatus('screen');
+    if (screenRecording !== 'granted') {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    } else if (!accessibility) {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+    }
+    return { accessibility, screenRecording };
+  });
 });
 
 app.on('will-quit', () => {

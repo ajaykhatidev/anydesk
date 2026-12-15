@@ -36,6 +36,14 @@ export interface AgentBridgeApi {
     panicShortcut: string;
     displayPowerAvailable: boolean;
   }>;
+  getMacPermissions: () => Promise<{
+    accessibility: boolean;
+    screenRecording: string;
+  }>;
+  requestMacPermissions: () => Promise<{
+    accessibility: boolean;
+    screenRecording: string;
+  }>;
   setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
   setDisplayBlackoutFromRemote: (
     enabled: boolean,

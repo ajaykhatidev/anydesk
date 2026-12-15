@@ -5,7 +5,8 @@ import {
   computeRenderedVideoRect,
   normalizeWheelDeltas,
 } from '../src/lib/videoCoords.js';
-import { translateKeyForWindows } from '../src/lib/keyTranslate.js';
+import { translateKeyForHost, translateKeyForWindows } from '../src/lib/keyTranslate.js';
+import { detectVisitorOs } from '../src/lib/platform.js';
 
 test('computeRenderedVideoRect removes top/bottom letterbox bars accurately', () => {
   // 16:10 viewport (1600x1000) displaying 16:9 stream (1920x1080) -> height should be 900, top offset 50
@@ -45,4 +46,21 @@ test('translateKeyForWindows maps Mac Cmd to Ctrl when enabled', () => {
     code: 'MetaLeft',
     key: 'Meta',
   });
+});
+
+test('translateKeyForHost maps Ctrl to Mac Cmd when targeting darwin host', () => {
+  assert.deepEqual(translateKeyForHost('ControlLeft', 'Control', true, 'darwin'), {
+    code: 'MetaLeft',
+    key: 'Meta',
+  });
+  assert.deepEqual(translateKeyForHost('MetaLeft', 'Meta', false, 'darwin'), {
+    code: 'MetaLeft',
+    key: 'Meta',
+  });
+});
+
+test('detectVisitorOs distinguishes mac, windows, and other platforms', () => {
+  assert.equal(detectVisitorOs('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)'), 'mac');
+  assert.equal(detectVisitorOs('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows');
+  assert.equal(detectVisitorOs('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)'), 'other');
 });

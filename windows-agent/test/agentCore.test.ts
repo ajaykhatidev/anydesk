@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ControlGuard } from '../src/main/security/controlGuard.js';
 import { mapBrowserCodeToWindowsVK } from '../src/main/input/keyMap.js';
+import { mapBrowserCodeToMacVK, kCGEventFlagMaskCommand } from '../src/main/input/macKeyMap.js';
+import { MacInputDriver, mapNormalizedToMacPoint } from '../src/main/input/MacInputDriver.js';
 import { mapNormalizedToVirtualDesktop, WindowsInputDriver } from '../src/main/input/WindowsInputDriver.js';
 
 test('ControlGuard blocks input until consent is granted and matches controllerId', async () => {
@@ -62,4 +64,39 @@ test('mapBrowserCodeToWindowsVK maps standard and extended keys', () => {
   assert.deepEqual(mapBrowserCodeToWindowsVK('KeyA'), { vk: 0x41 });
   assert.deepEqual(mapBrowserCodeToWindowsVK('ArrowUp'), { vk: 0x26, extended: true });
   assert.equal(mapBrowserCodeToWindowsVK('UnknownKeyXYZ'), null);
+});
+
+test('MacInputDriver maps logical coordinates, drag events, and Cmd modifier flags', async () => {
+  const events: Array<{ kind: string; args: number[] }> = [];
+  const driver = new MacInputDriver({
+    postMouseEvent: (type, x, y, btn, flags) => events.push({ kind: 'mouse', args: [type, x, y, btn, flags] }),
+    postScrollEvent: (dy, dx) => events.push({ kind: 'scroll', args: [dy, dx] }),
+    postKeyboardEvent: (vk, down, flags) => events.push({ kind: 'key', args: [vk, down ? 1 : 0, flags] }),
+  });
+
+  driver.setTargetDisplay({
+    displayId: 'mac-2',
+    bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
+    scaleFactor: 2,
+  });
+
+  assert.deepEqual(mapNormalizedToMacPoint(0.5, 0.5, { x: 1440, y: 0, width: 1920, height: 1080 }), {
+    x: 2400,
+    y: 540,
+  });
+
+  // Left mouse down + move sends kCGEventLeftMouseDragged (6), not kCGEventMouseMoved (5)
+  await driver.mouseDown('left', 0.25, 0.25);
+  await driver.moveMouse(0.5, 0.5);
+  assert.equal(events[0].args[0], 1);
+  assert.equal(events[1].args[0], 6);
+
+  // Cmd + C tracks modifier mask and releaseAllKeys clears keys and held mouse buttons
+  await driver.keyDown('MetaLeft');
+  await driver.keyDown('KeyC');
+  assert.equal(events[3].args[0], mapBrowserCodeToMacVK('KeyC')?.vk);
+  assert.equal(events[3].args[2], kCGEventFlagMaskCommand);
+
+  await driver.releaseAllKeys();
+  assert.deepEqual(driver.getPressedKeysSnapshot(), []);
 });

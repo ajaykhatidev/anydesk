@@ -69,7 +69,9 @@ export const App: React.FC = () => {
     platform: string;
     nativeInputActive: boolean;
     panicShortcut: string;
+    displayPowerAvailable: boolean;
   } | null>(null);
+  const [macPerms, setMacPerms] = useState<{ accessibility: boolean; screenRecording: string } | null>(null);
 
   const [online, setOnline] = useState(false);
   const [room, setRoom] = useState<RoomStateSnapshot | null>(null);
@@ -95,7 +97,14 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    void window.agentApi.getPlatformInfo().then(setPlatformInfo);
+    void window.agentApi.getPlatformInfo().then((info) => {
+      setPlatformInfo(info);
+      if (info.platform === 'darwin') {
+        setDeviceName((prev) => (prev === 'Windows Desktop' ? 'Mac Desktop' : prev));
+        setMeetId((prev) => (prev.startsWith('WIN-') ? prev.replace(/^WIN-/, 'MAC-') : prev));
+        void window.agentApi.getMacPermissions().then(setMacPerms);
+      }
+    });
     void refreshSources();
 
     const unsubRevoked = window.agentApi.onHostRevoked(({ reason }) => {
@@ -234,6 +243,7 @@ export const App: React.FC = () => {
           name: deviceName,
           role: 'agent',
           pin: pin.trim() || undefined,
+          platform: platformInfo?.platform,
         },
         (ack: JoinRoomAck) => {
           if (!ack.ok || !ack.room) {
@@ -318,10 +328,13 @@ export const App: React.FC = () => {
     <div style={{ padding: 20, maxWidth: 860, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 20 }}>AnyDesk Windows Agent</h1>
+          <h1 style={{ margin: 0, fontSize: 20 }}>
+            {platformInfo?.platform === 'darwin' ? 'AnyDesk Mac Agent' : 'AnyDesk Windows Agent'}
+          </h1>
           <p style={{ margin: '4px 0 0', fontSize: 12, color: '#94a3b8' }}>
-            Platform: {platformInfo?.platform ?? '...'} · Win32 SendInput:{' '}
-            {platformInfo?.nativeInputActive ? 'Active' : 'Dry-Run (non-Windows)'} · Kill Switch:{' '}
+            Platform: {platformInfo?.platform ?? '...'} ·{' '}
+            {platformInfo?.platform === 'darwin' ? 'Quartz CGEvent' : 'Win32 SendInput'}:{' '}
+            {platformInfo?.nativeInputActive ? 'Active' : 'Dry-Run'} · Kill Switch:{' '}
             {platformInfo?.panicShortcut ?? 'Ctrl+Alt+Shift+X'}
           </p>
         </div>
@@ -347,6 +360,64 @@ export const App: React.FC = () => {
       <div style={{ padding: '10px 14px', borderRadius: 10, background: '#111827', border: '1px solid #1f2937', fontSize: 13 }}>
         {statusLog}
       </div>
+
+      {platformInfo?.platform === 'darwin' && macPerms && (!macPerms.accessibility || macPerms.screenRecording !== 'granted') && (
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            background: '#422006',
+            border: '1px solid #f59e0b',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: 12, color: '#fef3c7', lineHeight: 1.5 }}>
+            <strong>macOS Permissions Required:</strong>{' '}
+            Screen Recording: <strong>{macPerms.screenRecording}</strong> · Accessibility:{' '}
+            <strong>{macPerms.accessibility ? 'granted' : 'missing'}</strong>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => void window.agentApi.requestMacPermissions().then(setMacPerms)}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 8,
+                border: 'none',
+                background: '#d97706',
+                color: '#fff',
+                fontWeight: 600,
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              Grant Permissions
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void window.agentApi.getMacPermissions().then(setMacPerms);
+                void refreshSources();
+              }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1px solid #78350f',
+                background: '#1f2937',
+                color: '#fef3c7',
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              Re-check
+            </button>
+          </div>
+        </div>
+      )}
 
       {room?.controlState === 'granted' && (
         <div

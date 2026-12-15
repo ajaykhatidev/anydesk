@@ -44,14 +44,16 @@ export class RoomManager {
     name: string;
     role: ParticipantRole;
     pin?: string;
+    platform?: string;
   }): JoinResult {
     const meetId = normalizeMeetId(params.meetId);
     if (meetId.length < 3 || meetId.length > 32) {
       return { ok: false, error: 'Meet ID must be 3-32 alphanumeric characters.' };
     }
 
-    const cleanName = params.name.trim().slice(0, 40) || (params.role === 'agent' ? 'Windows Host' : 'Controller');
+    const cleanName = params.name.trim().slice(0, 40) || (params.role === 'agent' ? 'Host Desktop' : 'Controller');
     const cleanPin = params.pin?.trim() || undefined;
+    const cleanPlatform = params.platform?.trim().slice(0, 16) || undefined;
 
     // Ensure socket leaves any previous room first
     if (this.socketToMeetId.has(params.socketId)) {
@@ -83,6 +85,7 @@ export class RoomManager {
         socketId: params.socketId,
         name: cleanName,
         role: 'controller',
+        platform: cleanPlatform,
       };
       room.controllers.set(params.socketId, participant);
       this.socketToMeetId.set(params.socketId, meetId);
@@ -105,6 +108,7 @@ export class RoomManager {
       socketId: params.socketId,
       name: cleanName,
       role: 'agent',
+      platform: cleanPlatform,
     };
     this.socketToMeetId.set(params.socketId, meetId);
 

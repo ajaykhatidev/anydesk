@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControlState, MouseButton, RemoteInputEvent } from '@anydesk/shared';
 import type { FileSendResult } from '../webrtc/ControllerPeer';
 import { clientPointToNormalized, computeRenderedVideoRect, normalizeWheelDeltas } from '../lib/videoCoords';
-import { isMacClient, shouldPreventBrowserDefault, translateKeyForWindows } from '../lib/keyTranslate';
+import { isMacClient, shouldPreventBrowserDefault, translateKeyForHost } from '../lib/keyTranslate';
 
 interface RemoteControlStageProps {
   stream: MediaStream | null;
@@ -12,6 +12,7 @@ interface RemoteControlStageProps {
   fileChannelReady: boolean;
   connectionState: RTCPeerConnectionState | 'new';
   hasTurnConfigured: boolean;
+  hostPlatform?: string;
   onRequestControl: () => void;
   onReleaseControl: () => void;
   displayBlackout: boolean;
@@ -35,6 +36,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   fileChannelReady,
   connectionState,
   hasTurnConfigured,
+  hostPlatform,
   onRequestControl,
   onReleaseControl,
   displayBlackout,
@@ -42,11 +44,18 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   onSendInput,
   onSendFile,
 }) => {
+  const isMacHost = hostPlatform === 'darwin';
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [mapMacCmdToCtrl, setMapMacCmdToCtrl] = useState<boolean>(() => isMacClient());
+  const [mapCmdCtrl, setMapCmdCtrl] = useState<boolean>(() =>
+    isMacHost ? !isMacClient() : isMacClient(),
+  );
+
+  useEffect(() => {
+    setMapCmdCtrl(isMacHost ? !isMacClient() : isMacClient());
+  }, [isMacHost]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showFullscreenToolbar, setShowFullscreenToolbar] = useState(true);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -147,7 +156,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
         return;
       }
     }
-    const translated = translateKeyForWindows(e.code, e.key, mapMacCmdToCtrl);
+    const translated = translateKeyForHost(e.code, e.key, mapCmdCtrl, hostPlatform);
 
     // Sync browser clipboard text to Windows right before Ctrl+V / Cmd+V executes
     if (!e.repeat && (e.ctrlKey || e.metaKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
@@ -254,7 +263,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
     if (shouldPreventBrowserDefault(e.code, e.ctrlKey || e.metaKey)) {
       e.preventDefault();
     }
-    const translated = translateKeyForWindows(e.code, e.key, mapMacCmdToCtrl);
+    const translated = translateKeyForHost(e.code, e.key, mapCmdCtrl, hostPlatform);
     onSendInput({ type: 'key_up', code: translated.code, key: translated.key });
   };
 
@@ -343,41 +352,62 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
             <input
               type="checkbox"
-              checked={mapMacCmdToCtrl}
-              onChange={(e) => setMapMacCmdToCtrl(e.target.checked)}
+              checked={mapCmdCtrl}
+              onChange={(e) => setMapCmdCtrl(e.target.checked)}
             />
-            Mac ⌘ → Win Ctrl
+            {isMacHost ? 'Ctrl → Mac ⌘' : 'Mac ⌘ → Win Ctrl'}
           </label>
 
           {isControllerActive && (
             <>
-              <button
-                type="button"
-                onClick={() => sendCombo([{ code: 'AltLeft', key: 'Alt' }, { code: 'Tab', key: 'Tab' }])}
-                style={secondaryBtnStyle}
-              >
-                Alt+Tab
-              </button>
-              <button
-                type="button"
-                onClick={() => sendCombo([{ code: 'MetaLeft', key: 'Meta' }])}
-                style={secondaryBtnStyle}
-              >
-                Win Key
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  sendCombo([
-                    { code: 'ControlLeft', key: 'Control' },
-                    { code: 'ShiftLeft', key: 'Shift' },
-                    { code: 'Escape', key: 'Escape' },
-                  ])
-                }
-                style={secondaryBtnStyle}
-              >
-                Task Mgr
-              </button>
+              {isMacHost ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => sendCombo([{ code: 'MetaLeft', key: 'Meta' }, { code: 'Tab', key: 'Tab' }])}
+                    style={secondaryBtnStyle}
+                  >
+                    ⌘+Tab
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendCombo([{ code: 'MetaLeft', key: 'Meta' }, { code: 'Space', key: ' ' }])}
+                    style={secondaryBtnStyle}
+                  >
+                    Spotlight
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => sendCombo([{ code: 'AltLeft', key: 'Alt' }, { code: 'Tab', key: 'Tab' }])}
+                    style={secondaryBtnStyle}
+                  >
+                    Alt+Tab
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendCombo([{ code: 'MetaLeft', key: 'Meta' }])}
+                    style={secondaryBtnStyle}
+                  >
+                    Win Key
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendCombo([
+                        { code: 'ControlLeft', key: 'Control' },
+                        { code: 'ShiftLeft', key: 'Shift' },
+                        { code: 'Escape', key: 'Escape' },
+                      ])
+                    }
+                    style={secondaryBtnStyle}
+                  >
+                    Task Mgr
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => void handleSyncClipboardText()}
@@ -385,18 +415,20 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
               >
                 Paste Text
               </button>
-              <button
-                type="button"
-                onClick={() => onToggleDisplayBlackout(!displayBlackout)}
-                style={{
-                  ...secondaryBtnStyle,
-                  borderColor: displayBlackout ? '#16a34a' : undefined,
-                  color: displayBlackout ? '#bbf7d0' : undefined,
-                }}
-                title="Turn the host's physical display off while keeping remote viewing active"
-              >
-                {displayBlackout ? 'Turn Host Screen On' : 'Turn Host Screen Off'}
-              </button>
+              {!isMacHost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleDisplayBlackout(!displayBlackout)}
+                  style={{
+                    ...secondaryBtnStyle,
+                    borderColor: displayBlackout ? '#16a34a' : undefined,
+                    color: displayBlackout ? '#bbf7d0' : undefined,
+                  }}
+                  title="Turn the host's physical display off while keeping remote viewing active"
+                >
+                  {displayBlackout ? 'Turn Host Screen On' : 'Turn Host Screen Off'}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!fileChannelReady}
