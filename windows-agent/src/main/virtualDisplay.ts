@@ -98,6 +98,20 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   const DM_PELSHEIGHT = 0x00100000;
   const DM_DISPLAYFREQUENCY = 0x00400000;
 
+  const QDC_ALL_PATHS = 0x00000001;
+  const QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+  const SDC_TOPOLOGY_EXTEND = 0x00000004;
+  const SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
+  const SDC_APPLY = 0x00000080;
+  const SDC_SAVE_TO_DATABASE = 0x00000200;
+  const SDC_ALLOW_CHANGES = 0x00000400;
+  const DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
+  const DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xffffffff;
+  const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+  const PATH_INFO_BYTES = 72;
+  const MODE_INFO_BYTES = 64;
+  const SOURCE_DEVICE_NAME_BYTES = 84;
+
   const DEVMODE_BYTES = 220;
   const DISPLAY_DEVICE_BYTES = 840;
 
@@ -125,6 +139,16 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   const ChangeDisplaySettingsExW = user32.func(
     'int32 __stdcall ChangeDisplaySettingsExW(const char16 *lpszDeviceName, void *lpDevMode, void *hwnd, uint32 dwflags, void *lParam)',
   );
+  const GetDisplayConfigBufferSizes = user32.func(
+    'int32 __stdcall GetDisplayConfigBufferSizes(uint32 flags, _Out_ uint32 *numPathArrayElements, _Out_ uint32 *numModeInfoArrayElements)',
+  );
+  const QueryDisplayConfig = user32.func(
+    'int32 __stdcall QueryDisplayConfig(uint32 flags, _Inout_ uint32 *numPathArrayElements, void *pathArray, _Inout_ uint32 *numModeInfoArrayElements, void *modeInfoArray, void *currentTopologyId)',
+  );
+  const SetDisplayConfig = user32.func(
+    'int32 __stdcall SetDisplayConfig(uint32 numPathArrayElements, void *pathArray, uint32 numModeInfoArrayElements, void *modeInfoArray, uint32 flags)',
+  );
+  const DisplayConfigGetDeviceInfo = user32.func('int32 __stdcall DisplayConfigGetDeviceInfo(void *requestPacket)');
   const ClipCursor = user32.func('bool __stdcall ClipCursor(VDD_RECT *lpRect)');
   const EnumWindows = user32.func('bool __stdcall EnumWindows(VddEnumWindowsProc *lpEnumFunc, intptr_t lParam)');
   const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(void *hWnd)');
@@ -243,6 +267,138 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     };
   };
 
+  const getSourceGdiName = (adapterIdBuf: Buffer, sourceId: number): string => {
+    const req = Buffer.alloc(SOURCE_DEVICE_NAME_BYTES);
+    req.writeInt32LE(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, 0);
+    req.writeUInt32LE(SOURCE_DEVICE_NAME_BYTES, 4);
+    adapterIdBuf.copy(req, 8, 0, 8);
+    req.writeUInt32LE(sourceId, 16);
+    if (DisplayConfigGetDeviceInfo(req) !== 0) return '';
+    return readUtf16Z(req, 20, 32);
+  };
+
+  const attachVirtualViaCcd = (virtualDeviceName: string, physicalDeviceName: string): { ok: boolean; detail?: string } => {
+    // Try simple Windows Extend topology first
+    const extendRes = SetDisplayConfig(0, null, 0, null, (SDC_APPLY | SDC_TOPOLOGY_EXTEND) >>> 0);
+    if (extendRes === 0) {
+      const waitArr = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(waitArr, 0, 0, 80);
+      const attachedNow = listDisplayDevices().find(
+        (d) => d.deviceName === virtualDeviceName && (d.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) !== 0,
+      );
+      if (attachedNow) return { ok: true };
+    }
+
+    // Fallback: Query all paths (including inactive) and explicitly activate the virtual display path
+    const pCount = [0];
+    const mCount = [0];
+    const sizeRes = GetDisplayConfigBufferSizes(QDC_ALL_PATHS, pCount, mCount);
+    if (sizeRes !== 0 || pCount[0] === 0) {
+      return { ok: false, detail: `extend=${extendRes}, qdcSize=${sizeRes}` };
+    }
+
+    const pathBuf = Buffer.alloc(pCount[0] * PATH_INFO_BYTES);
+    const modeBuf = Buffer.alloc(Math.max(1, mCount[0]) * MODE_INFO_BYTES);
+    const qRes = QueryDisplayConfig(QDC_ALL_PATHS, pCount, pathBuf, mCount, modeBuf, null);
+    if (qRes !== 0) {
+      return { ok: false, detail: `extend=${extendRes}, qdc=${qRes}` };
+    }
+
+    const usedSourcesOnAdapter = new Map<string, Set<number>>();
+    for (let i = 0; i < pCount[0]; i += 1) {
+      const off = i * PATH_INFO_BYTES;
+      const flags = pathBuf.readUInt32LE(off + 68);
+      if ((flags & DISPLAYCONFIG_PATH_ACTIVE) !== 0) {
+        const key = pathBuf.subarray(off, off + 8).toString('hex');
+        const set = usedSourcesOnAdapter.get(key) ?? new Set<number>();
+        set.add(pathBuf.readUInt32LE(off + 8));
+        usedSourcesOnAdapter.set(key, set);
+      }
+    }
+
+    let matchedIdx = -1;
+    let availableInactiveIdx = -1;
+    for (let i = 0; i < pCount[0]; i += 1) {
+      const off = i * PATH_INFO_BYTES;
+      const flags = pathBuf.readUInt32LE(off + 68);
+      const targetAvailable = pathBuf.readInt32LE(off + 60);
+      if ((flags & DISPLAYCONFIG_PATH_ACTIVE) !== 0 || targetAvailable === 0) continue;
+
+      const gdiName = getSourceGdiName(pathBuf.subarray(off, off + 8), pathBuf.readUInt32LE(off + 8));
+      if (gdiName === virtualDeviceName) {
+        matchedIdx = i;
+        break;
+      }
+      if (gdiName !== physicalDeviceName && availableInactiveIdx < 0) {
+        availableInactiveIdx = i;
+      }
+    }
+
+    const chosen = matchedIdx >= 0 ? matchedIdx : availableInactiveIdx;
+    if (chosen < 0) {
+      return { ok: false, detail: `extend=${extendRes}, no available inactive CCD path found` };
+    }
+
+    const off = chosen * PATH_INFO_BYTES;
+    const adapterKey = pathBuf.subarray(off, off + 8).toString('hex');
+    const usedIds = usedSourcesOnAdapter.get(adapterKey) ?? new Set<number>();
+    let sourceId = pathBuf.readUInt32LE(off + 8);
+    if (usedIds.has(sourceId)) {
+      let candidateId = 0;
+      while (usedIds.has(candidateId) && candidateId < 16) candidateId += 1;
+      sourceId = candidateId;
+      pathBuf.writeUInt32LE(sourceId, off + 8);
+    }
+
+    pathBuf.writeUInt32LE((pathBuf.readUInt32LE(off + 68) | DISPLAYCONFIG_PATH_ACTIVE) >>> 0, off + 68);
+    pathBuf.writeUInt32LE(DISPLAYCONFIG_PATH_MODE_IDX_INVALID >>> 0, off + 12);
+    pathBuf.writeUInt32LE(DISPLAYCONFIG_PATH_MODE_IDX_INVALID >>> 0, off + 32);
+
+    const setRes = SetDisplayConfig(
+      pCount[0],
+      pathBuf,
+      mCount[0],
+      modeBuf,
+      (SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) >>> 0,
+    );
+    if (setRes !== 0) {
+      return { ok: false, detail: `extend=${extendRes}, setCcd=${setRes}` };
+    }
+    return { ok: true };
+  };
+
+  const detachVirtualViaCcd = (virtualDeviceName: string): boolean => {
+    const pCount = [0];
+    const mCount = [0];
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, pCount, mCount) !== 0 || pCount[0] === 0) {
+      return false;
+    }
+    const pathBuf = Buffer.alloc(pCount[0] * PATH_INFO_BYTES);
+    const modeBuf = Buffer.alloc(Math.max(1, mCount[0]) * MODE_INFO_BYTES);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, pCount, pathBuf, mCount, modeBuf, null) !== 0) {
+      return false;
+    }
+    let changed = false;
+    for (let i = 0; i < pCount[0]; i += 1) {
+      const off = i * PATH_INFO_BYTES;
+      const gdiName = getSourceGdiName(pathBuf.subarray(off, off + 8), pathBuf.readUInt32LE(off + 8));
+      if (gdiName === virtualDeviceName) {
+        pathBuf.writeUInt32LE((pathBuf.readUInt32LE(off + 68) & ~DISPLAYCONFIG_PATH_ACTIVE) >>> 0, off + 68);
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    return (
+      SetDisplayConfig(
+        pCount[0],
+        pathBuf,
+        mCount[0],
+        modeBuf,
+        (SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) >>> 0,
+      ) === 0
+    );
+  };
+
   const restore = (): boolean => {
     const devices = listDisplayDevices();
     const virtualDev =
@@ -301,6 +457,9 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     );
 
     const commitRes = ChangeDisplaySettingsExW(null, null, null, 0, null);
+    if (commitRes !== DISP_CHANGE_SUCCESSFUL) {
+      detachVirtualViaCcd(virtualDev.deviceName);
+    }
     activeSession = null;
     return commitRes === DISP_CHANGE_SUCCESSFUL;
   };
@@ -343,47 +502,51 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     const targetW = preferredWidth > 0 ? preferredWidth : physW;
     const targetH = preferredHeight > 0 ? preferredHeight : physH;
     const virtMode = pickModeForVirtual(virtualDev.deviceName, targetW, targetH);
-    const virtW = virtMode.readUInt32LE(172);
-    const virtH = virtMode.readUInt32LE(176);
 
-    // Step 1: If virtual monitor is detached, attach it in Extend mode first before promoting to Primary
+    // Step 1: If virtual monitor is detached, attach it via Windows CCD (SetDisplayConfig) first
     const wasAttached = (virtualDev.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) !== 0;
     if (!wasAttached) {
-      const attachMode = Buffer.from(virtMode);
-      attachMode.writeUInt32LE(
-        DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY,
-        72,
-      );
-      attachMode.writeInt32LE(physW, 76);
-      attachMode.writeInt32LE(0, 80);
+      const ccdRes = attachVirtualViaCcd(virtualDev.deviceName, physicalDev.deviceName);
+      if (!ccdRes.ok) {
+        // Last-resort ChangeDisplaySettingsExW attach attempt
+        const attachMode = Buffer.from(virtMode);
+        attachMode.writeUInt32LE(
+          DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY,
+          72,
+        );
+        attachMode.writeInt32LE(physW, 76);
+        attachMode.writeInt32LE(0, 80);
 
-      const stageAttach = ChangeDisplaySettingsExW(
-        virtualDev.deviceName,
-        attachMode,
-        null,
-        (CDS_UPDATEREGISTRY | CDS_NORESET) >>> 0,
-        null,
-      );
-      const commitAttach = ChangeDisplaySettingsExW(null, null, null, 0, null);
-      if (stageAttach !== DISP_CHANGE_SUCCESSFUL || commitAttach !== DISP_CHANGE_SUCCESSFUL) {
-        lastError = `Failed attaching detached virtual display (stage=${stageAttach}, commit=${commitAttach}).`;
-        restore();
-        return null;
+        const stageAttach = ChangeDisplaySettingsExW(
+          virtualDev.deviceName,
+          attachMode,
+          null,
+          (CDS_UPDATEREGISTRY | CDS_NORESET) >>> 0,
+          null,
+        );
+        const commitAttach = ChangeDisplaySettingsExW(null, null, null, 0, null);
+        if (stageAttach !== DISP_CHANGE_SUCCESSFUL || commitAttach !== DISP_CHANGE_SUCCESSFUL) {
+          lastError = `Failed attaching detached virtual display (${ccdRes.detail ?? 'ccd'}, cdsStage=${stageAttach}, cdsCommit=${commitAttach}).`;
+          restore();
+          return null;
+        }
       }
 
       // Let DWM finish attaching the indirect display before promoting it to Primary
       const waitArr = new Int32Array(new SharedArrayBuffer(4));
-      for (let attempt = 0; attempt < 6; attempt += 1) {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
         const refreshed = listDisplayDevices().find((d) => d.deviceName === virtualDev.deviceName);
         if (refreshed && (refreshed.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) !== 0) {
           break;
         }
-        Atomics.wait(waitArr, 0, 0, 40);
+        Atomics.wait(waitArr, 0, 0, 50);
       }
     }
 
     // Step 2: Set virtual display as Primary at (0, 0) and move physical display to (virtW, 0)
     const activeVirtMode = readCurrentDevMode(virtualDev.deviceName) ?? Buffer.from(virtMode);
+    const virtW = activeVirtMode.readUInt32LE(172);
+    const virtH = activeVirtMode.readUInt32LE(176);
     activeVirtMode.writeUInt32LE(DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT, 72);
     activeVirtMode.writeInt32LE(0, 76);
     activeVirtMode.writeInt32LE(0, 80);
