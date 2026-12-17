@@ -43,6 +43,9 @@ export class ControllerPeer {
   private lastMoveSentAt = 0;
   private queuedMove: { x: number; y: number } | null = null;
   private moveTimer: number | null = null;
+  private lastWheelSentAt = 0;
+  private queuedWheel: { deltaX: number; deltaY: number } | null = null;
+  private wheelTimer: number | null = null;
 
   constructor(
     private readonly socket: Socket,
@@ -172,10 +175,50 @@ export class ControllerPeer {
       this.sendThrottledMove(event.x, event.y);
       return;
     }
+    if (event.type === 'mouse_wheel') {
+      this.sendBatchedWheel(event.deltaX, event.deltaY);
+      return;
+    }
 
     const channel = this.reliableChannel ?? this.unreliableChannel;
     if (!channel || channel.readyState !== 'open') return;
     channel.send(JSON.stringify(event));
+  }
+
+  private sendBatchedWheel(deltaX: number, deltaY: number): void {
+    const now = performance.now();
+    const elapsed = now - this.lastWheelSentAt;
+
+    if (elapsed >= MOUSE_MOVE_INTERVAL_MS && !this.queuedWheel) {
+      this.flushWheel(deltaX, deltaY, now);
+      return;
+    }
+
+    if (this.queuedWheel) {
+      this.queuedWheel.deltaX += deltaX;
+      this.queuedWheel.deltaY += deltaY;
+    } else {
+      this.queuedWheel = { deltaX, deltaY };
+    }
+
+    if (this.wheelTimer === null) {
+      this.wheelTimer = window.setTimeout(() => {
+        this.wheelTimer = null;
+        if (this.queuedWheel) {
+          const next = this.queuedWheel;
+          this.queuedWheel = null;
+          this.flushWheel(next.deltaX, next.deltaY, performance.now());
+        }
+      }, Math.max(0, MOUSE_MOVE_INTERVAL_MS - elapsed));
+    }
+  }
+
+  private flushWheel(deltaX: number, deltaY: number, now: number): void {
+    const channel = this.reliableChannel ?? this.unreliableChannel;
+    if (!channel || channel.readyState !== 'open') return;
+    if (deltaX === 0 && deltaY === 0) return;
+    this.lastWheelSentAt = now;
+    channel.send(JSON.stringify({ type: 'mouse_wheel', deltaX, deltaY } satisfies RemoteInputEvent));
   }
 
   private sendThrottledMove(x: number, y: number): void {
@@ -292,6 +335,10 @@ export class ControllerPeer {
     if (this.moveTimer !== null) {
       window.clearTimeout(this.moveTimer);
       this.moveTimer = null;
+    }
+    if (this.wheelTimer !== null) {
+      window.clearTimeout(this.wheelTimer);
+      this.wheelTimer = null;
     }
     for (const [, waiter] of this.fileAckWaiters) {
       waiter.reject(new Error('Peer connection closed.'));

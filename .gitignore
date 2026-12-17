@@ -6,3 +6,5 @@ release/
 .env
 *.log
 .DS_Store
+windows-agent/extraResources/vdd/*
+!windows-agent/extraResources/vdd/.keep

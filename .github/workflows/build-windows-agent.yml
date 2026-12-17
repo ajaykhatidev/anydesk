@@ -36,6 +36,43 @@ jobs:
           npm --prefix windows-agent ci
           npm --prefix windows-agent test
 
+      - name: Bundle Virtual Display Driver for Windows Installer
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vddDir = "windows-agent/extraResources/vdd"
+          New-Item -ItemType Directory -Path $vddDir -Force | Out-Null
+
+          $nefconZip = "$env:TEMP/nefcon.zip"
+          Invoke-WebRequest -Uri "https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip" -OutFile $nefconZip -UseBasicParsing
+          $nefconTmp = "$env:TEMP/nefcon_extract"
+          Expand-Archive -Path $nefconZip -DestinationPath $nefconTmp -Force
+          Copy-Item "$nefconTmp/x64/nefconw.exe" -Destination "$vddDir/nefconw.exe" -Force
+
+          $headers = @{ "User-Agent" = "GitHubActions" }
+          if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
+          $driverUrl = $null
+          try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest" -Headers $headers
+            $asset = $rel.assets | Where-Object { $_.name -match "x64.*Driver.*Only.*\.zip$" } | Select-Object -First 1
+            if ($asset) { $driverUrl = $asset.browser_download_url }
+          } catch {}
+          if (-not $driverUrl) {
+            $driverUrl = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x64.Driver.Only.zip"
+          }
+          Write-Host "Fetching Virtual Display Driver from: $driverUrl"
+          $vddZip = "$env:TEMP/vdd.zip"
+          Invoke-WebRequest -Uri $driverUrl -OutFile $vddZip -UseBasicParsing
+          $vddTmp = "$env:TEMP/vdd_extract"
+          Expand-Archive -Path $vddZip -DestinationPath $vddTmp -Force
+          $infFile = Get-ChildItem -Path $vddTmp -Recurse -Filter "MttVDD.inf" | Select-Object -First 1
+          if (-not $infFile) { throw "MttVDD.inf not found inside $driverUrl" }
+          Copy-Item -Path "$($infFile.DirectoryName)/*" -Destination $vddDir -Recurse -Force
+          Copy-Item "windows-agent/scripts/install-vdd.ps1" -Destination "$vddDir/install-vdd.ps1" -Force
+          Copy-Item "windows-agent/scripts/uninstall-vdd.ps1" -Destination "$vddDir/uninstall-vdd.ps1" -Force
+
       - name: Build Windows executables
         env:
           VITE_SIGNALING_URL: https://anydesk-ymyo.onrender.com

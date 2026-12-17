@@ -55,6 +55,14 @@ export interface AgentBridgeApi {
   onHostRevoked: (
     cb: (payload: { revokedControllerId: string | null; reason: string }) => void,
   ) => () => void;
+  onCaptureSwitch: (
+    cb: (payload: {
+      sourceId: string;
+      displayId: string;
+      bounds: { x: number; y: number; width: number; height: number };
+      scaleFactor: number;
+    }) => void,
+  ) => () => void;
 }
 
 declare global {

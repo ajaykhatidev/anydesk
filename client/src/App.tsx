@@ -730,7 +730,7 @@ export const App: React.FC = () => {
             {(visitorOs === 'windows' || visitorOs === 'other' || showAllOsDownloads) && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <a
-                  href={AGENT_PORTABLE_URL}
+                  href={AGENT_SETUP_URL}
                   style={{
                     flex: 1,
                     textAlign: 'center',
@@ -743,10 +743,10 @@ export const App: React.FC = () => {
                     textDecoration: 'none',
                   }}
                 >
-                  Windows Portable (.exe)
+                  Windows Installer (.exe)
                 </a>
                 <a
-                  href={AGENT_SETUP_URL}
+                  href={AGENT_PORTABLE_URL}
                   style={{
                     padding: '9px 12px',
                     borderRadius: 8,
@@ -758,7 +758,7 @@ export const App: React.FC = () => {
                     textDecoration: 'none',
                   }}
                 >
-                  Win Installer (.exe)
+                  Portable (.exe)
                 </a>
               </div>
             )}

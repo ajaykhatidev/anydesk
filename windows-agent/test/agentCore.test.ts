@@ -6,6 +6,7 @@ import { mapBrowserCodeToMacVK, kCGEventFlagMaskCommand } from '../src/main/inpu
 import { MacInputDriver, mapNormalizedToMacPoint, REMOTE_INPUT_USER_DATA } from '../src/main/input/MacInputDriver.js';
 import { mapNormalizedToVirtualDesktop, REMOTE_INPUT_EXTRA_INFO, WindowsInputDriver } from '../src/main/input/WindowsInputDriver.js';
 import { FocusModeManager } from '../src/main/focusMode.js';
+import { createNoopVirtualDisplayController, isVirtualDisplayAdapter } from '../src/main/virtualDisplay.js';
 
 test('ControlGuard blocks input until consent is granted and matches controllerId', async () => {
   const actions: string[] = [];
@@ -160,4 +161,76 @@ test('FocusModeManager enables overlay + input blocker and restores cleanly on f
   assert.deepEqual(rollbackTrace, ['overlay:show', 'overlay:hide']);
   assert.equal(panicCount, 0);
   assert.equal(REMOTE_INPUT_EXTRA_INFO, REMOTE_INPUT_USER_DATA);
+});
+
+test('FocusModeManager uses Virtual Display mode when available and restores topology cleanly', () => {
+  const trace: string[] = [];
+  assert.equal(isVirtualDisplayAdapter('Virtual Display Driver', 'Root\\MttVDD'), true);
+  assert.equal(isVirtualDisplayAdapter('Intel(R) UHD Graphics', 'PCI\\VEN_8086'), false);
+
+  const focus = new FocusModeManager(
+    () => undefined,
+    {
+      showAll: (opts) => trace.push(`overlay:show:${opts?.excludePrimaryOrigin ? 'phys-only' : 'all'}`),
+      hideAll: () => trace.push('overlay:hide'),
+    },
+    {
+      isSupported: true,
+      enable: () => {
+        trace.push('input:lock');
+        return true;
+      },
+      disable: () => trace.push('input:unlock'),
+    },
+    {
+      ...createNoopVirtualDisplayController(),
+      isAvailable: () => true,
+      activate: () => {
+        trace.push('vdd:activate');
+        return {
+          physicalDeviceName: '\\\\.\\DISPLAY1',
+          virtualDeviceName: '\\\\.\\DISPLAY2',
+          virtualWidth: 1920,
+          virtualHeight: 1080,
+          physicalMovedX: 1920,
+          physicalMovedY: 0,
+        };
+      },
+      restore: () => {
+        trace.push('vdd:restore');
+        return true;
+      },
+      clipCursorToPrimary: (w, h) => trace.push(`clip:${w}x${h}`),
+      releaseCursorClip: () => trace.push('clip:release'),
+      moveUserWindowsToPrimary: () => trace.push('windows:move'),
+      restoreMovedWindows: () => trace.push('windows:restore'),
+    },
+  );
+
+  const res = focus.setEnabled(true);
+  assert.deepEqual(res, { ok: true });
+  assert.equal(focus.isVirtualDisplayActive, true);
+  assert.deepEqual(trace, [
+    'vdd:activate',
+    'overlay:show:phys-only',
+    'windows:move',
+    'clip:1920x1080',
+    'input:lock',
+  ]);
+
+  focus.restore();
+  assert.equal(focus.isEnabled, false);
+  assert.equal(focus.isVirtualDisplayActive, false);
+  assert.deepEqual(trace, [
+    'vdd:activate',
+    'overlay:show:phys-only',
+    'windows:move',
+    'clip:1920x1080',
+    'input:lock',
+    'input:unlock',
+    'clip:release',
+    'overlay:hide',
+    'windows:restore',
+    'vdd:restore',
+  ]);
 });

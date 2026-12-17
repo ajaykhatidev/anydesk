@@ -46,6 +46,12 @@
       "package.json"
     ],
     "win": {
+      "extraResources": [
+        {
+          "from": "extraResources/vdd",
+          "to": "vdd"
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -64,7 +70,9 @@
     "nsis": {
       "artifactName": "AnyDesk-Windows-Agent-Setup.exe",
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh"
     },
     "mac": {
       "category": "public.app-category.utilities",

@@ -222,6 +222,14 @@ export class AgentPeer {
     await this.tuneVideoSender();
   }
 
+  async replaceVideoTrack(track: MediaStreamTrack): Promise<void> {
+    track.contentHint = 'detail';
+    if (this.videoSender) {
+      await this.videoSender.replaceTrack(track);
+      await this.tuneVideoSender();
+    }
+  }
+
   async handleAnswer(sdp: SessionDescriptionData): Promise<void> {
     await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
     while (this.pendingCandidates.length > 0) {

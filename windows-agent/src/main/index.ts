@@ -7,6 +7,7 @@ import { ControlGuard } from './security/controlGuard';
 import { FileReceiver } from './files/fileReceiver';
 import { setOsFileClipboard } from './files/winClipboard';
 import { FocusModeManager } from './focusMode';
+import { createWin32VirtualDisplayController } from './virtualDisplay';
 import { WindowManager } from './windowManager';
 
 const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
@@ -89,8 +90,70 @@ async function listScreenSources() {
   });
 }
 
+async function switchCaptureToPrimaryDisplay(previousPrimaryId: string): Promise<void> {
+  let targetDisplay = screen.getPrimaryDisplay();
+  let matchedSource: Electron.DesktopCapturerSource | undefined;
+
+  for (let attempt = 0; attempt < 18; attempt += 1) {
+    targetDisplay = screen.getPrimaryDisplay();
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1, height: 1 },
+    });
+    const sourceForPrimary = sources.find((s) => s.display_id === String(targetDisplay.id));
+    if (sourceForPrimary && (String(targetDisplay.id) !== previousPrimaryId || attempt >= 10)) {
+      matchedSource = sourceForPrimary;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+
+  if (!matchedSource) {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1, height: 1 },
+    });
+    matchedSource = sources.find((s) => s.display_id === String(targetDisplay.id)) ?? sources[0];
+  }
+
+  inputDriver.setTargetDisplay({
+    displayId: String(targetDisplay.id),
+    bounds: targetDisplay.bounds,
+    scaleFactor: targetDisplay.scaleFactor,
+  });
+
+  if (matchedSource) {
+    activeCaptureSourceId = matchedSource.id;
+    windowManager.getMainWindow()?.webContents.send('screen:capture-switch', {
+      sourceId: matchedSource.id,
+      displayId: String(targetDisplay.id),
+      bounds: targetDisplay.bounds,
+      scaleFactor: targetDisplay.scaleFactor,
+    });
+  }
+}
+
+async function applyFocusModeToggle(enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+  const wasVirtual = focusMode.isVirtualDisplayActive;
+  const previousPrimaryId = String(screen.getPrimaryDisplay().id);
+  const res = focusMode.setEnabled(enabled);
+
+  if (enabled && res.ok && focusMode.isVirtualDisplayActive) {
+    await switchCaptureToPrimaryDisplay(previousPrimaryId);
+  } else if (!enabled && wasVirtual) {
+    await switchCaptureToPrimaryDisplay(previousPrimaryId);
+  }
+
+  return res;
+}
+
 async function syncLocalRevokeOnly(): Promise<void> {
+  const wasVirtual = focusMode?.isVirtualDisplayActive ?? false;
+  const previousPrimaryId = String(screen.getPrimaryDisplay().id);
   focusMode?.restore();
+  if (wasVirtual) {
+    await switchCaptureToPrimaryDisplay(previousPrimaryId);
+  }
   await controlGuard.revoke();
   await fileReceiver?.abortAll();
   windowManager.hideKillSwitchPill();
@@ -98,7 +161,12 @@ async function syncLocalRevokeOnly(): Promise<void> {
 }
 
 async function triggerPanicRevoke(reason: string): Promise<void> {
+  const wasVirtual = focusMode?.isVirtualDisplayActive ?? false;
+  const previousPrimaryId = String(screen.getPrimaryDisplay().id);
   focusMode?.restore();
+  if (wasVirtual) {
+    await switchCaptureToPrimaryDisplay(previousPrimaryId);
+  }
   const revokedControllerId = await controlGuard.revoke();
   await fileReceiver?.abortAll();
   windowManager.hideKillSwitchPill();
@@ -111,6 +179,9 @@ async function triggerPanicRevoke(reason: string): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  // Recover physical display if a previous session crashed while Virtual Display Focus Mode was active
+  createWin32VirtualDisplayController().restore();
+
   inputDriver =
     process.platform === 'darwin'
       ? new MacInputDriver()
@@ -224,14 +295,14 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
-  ipcMain.handle('display:set-blackout', (_event, enabled: unknown) => {
+  ipcMain.handle('display:set-blackout', async (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') {
       return { ok: false, error: 'Invalid Focus Mode setting.' };
     }
-    return focusMode.setEnabled(enabled);
+    return applyFocusModeToggle(enabled);
   });
 
-  ipcMain.handle('display:set-blackout-remote', (_event, payload: { enabled: unknown; controllerId: unknown }) => {
+  ipcMain.handle('display:set-blackout-remote', async (_event, payload: { enabled: unknown; controllerId: unknown }) => {
     const session = controlGuard.getSessionInfo();
     if (
       typeof payload?.enabled !== 'boolean' ||
@@ -241,27 +312,38 @@ app.whenReady().then(() => {
     ) {
       return { ok: false, error: 'Remote control is no longer active.' };
     }
-    return focusMode.setEnabled(payload.enabled);
+    return applyFocusModeToggle(payload.enabled);
   });
 
   ipcMain.on('control:input', (_event, payload: { senderId: string; event: unknown }) => {
-    const isMove =
-      payload.event !== null &&
-      typeof payload.event === 'object' &&
-      (payload.event as { type?: unknown }).type === 'mouse_move';
+    const incoming = payload.event;
+    const incomingType =
+      incoming !== null && typeof incoming === 'object' ? (incoming as { type?: unknown }).type : undefined;
     const tail = pendingInputs[pendingInputs.length - 1];
-    if (
-      isMove &&
+    const tailType =
+      tail && tail.event !== null && typeof tail.event === 'object'
+        ? (tail.event as { type?: unknown }).type
+        : undefined;
+
+    if (tail && tail.senderId === payload.senderId && incomingType === 'mouse_move' && tailType === 'mouse_move') {
+      // Drop stale intermediate cursor positions under bursty WebRTC delivery
+      tail.event = incoming;
+    } else if (
       tail &&
       tail.senderId === payload.senderId &&
-      tail.event !== null &&
-      typeof tail.event === 'object' &&
-      (tail.event as { type?: unknown }).type === 'mouse_move'
+      incomingType === 'mouse_wheel' &&
+      tailType === 'mouse_wheel'
     ) {
-      // Drop stale intermediate cursor positions under bursty WebRTC delivery
-      tail.event = payload.event;
+      // Combine rapid trackpad wheel bursts into one SendInput scroll to cut WH_MOUSE_LL hook overhead
+      const prevWheel = tail.event as { type: 'mouse_wheel'; deltaX: number; deltaY: number };
+      const nextWheel = incoming as { type: 'mouse_wheel'; deltaX: number; deltaY: number };
+      tail.event = {
+        type: 'mouse_wheel',
+        deltaX: prevWheel.deltaX + nextWheel.deltaX,
+        deltaY: prevWheel.deltaY + nextWheel.deltaY,
+      };
     } else {
-      pendingInputs.push({ senderId: payload.senderId, event: payload.event });
+      pendingInputs.push({ senderId: payload.senderId, event: incoming });
     }
     void drainInputQueue();
   });

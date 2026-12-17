@@ -1,8 +1,20 @@
 import { REMOTE_INPUT_USER_DATA } from './input/MacInputDriver';
 import { REMOTE_INPUT_EXTRA_INFO } from './input/WindowsInputDriver';
+import {
+  createNoopVirtualDisplayController,
+  createWin32VirtualDisplayController,
+  type VirtualDisplayController,
+  type VirtualDisplaySession,
+} from './virtualDisplay';
+
+export interface OverlayShowOptions {
+  excludePrimaryOrigin?: boolean;
+  skipCaptureExclusion?: boolean;
+  hideCursor?: boolean;
+}
 
 export interface OverlayController {
-  showAll(): void;
+  showAll(options?: OverlayShowOptions): void;
   hideAll(): void;
   raiseAll?(): void;
 }
@@ -52,11 +64,7 @@ function createWin32OverlayController(): OverlayController {
   const SPI_SETCURSORS = 0x0057;
   const WINEVENT_SKIPOWNPROCESS = 0x0002;
   const EVENT_SYSTEM_FOREGROUND = 0x0003;
-  const EVENT_SYSTEM_SWITCHEND = 0x0015;
   const EVENT_OBJECT_SHOW = 0x8002;
-  const EVENT_OBJECT_HIDE = 0x8003;
-  const EVENT_OBJECT_REORDER = 0x8004;
-  const EVENT_OBJECT_FOCUS = 0x8005;
   const OBJID_WINDOW = 0;
 
   const SYSTEM_CURSOR_IDS = [
@@ -288,7 +296,7 @@ function createWin32OverlayController(): OverlayController {
     }
   };
 
-  const showAll = () => {
+  const showAll = (options?: OverlayShowOptions) => {
     hideAll();
     ensureClass();
 
@@ -297,6 +305,9 @@ function createWin32OverlayController(): OverlayController {
     const style = WS_POPUP >>> 0;
 
     for (const display of screen.getAllDisplays()) {
+      if (options?.excludePrimaryOrigin && display.bounds.x === 0 && display.bounds.y === 0) {
+        continue;
+      }
       const phys = screen.dipToScreenRect(null, display.bounds);
       const hwnd = CreateWindowExW(
         exStyle,
@@ -319,7 +330,7 @@ function createWin32OverlayController(): OverlayController {
 
       overlayHwnds.push(hwnd);
       SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-      if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+      if (!options?.skipCaptureExclusion && !SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
         hideAll();
         throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
       }
@@ -329,46 +340,47 @@ function createWin32OverlayController(): OverlayController {
       UpdateWindow(hwnd);
       SetWindowPos(hwnd, -1, phys.x, phys.y, Math.max(1, phys.width), Math.max(1, phys.height), SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
-      if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+      if (!options?.skipCaptureExclusion && !SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
         hideAll();
         throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
       }
     }
 
-    hideSystemCursors();
+    if (options?.hideCursor !== false) {
+      hideSystemCursors();
+    }
 
-    winEventCb = koffi.register(
-      (_hook: unknown, event: number, _hwnd: unknown, idObject: number) => {
-        if (event === EVENT_OBJECT_HIDE || event === EVENT_OBJECT_REORDER) {
-          return;
-        }
-        if (event >= EVENT_OBJECT_SHOW && idObject !== OBJID_WINDOW) {
-          return;
-        }
-        raiseAll();
-      },
-      koffi.pointer(WinEventProcProto),
-    );
-    winEventHookFg = SetWinEventHook(
-      EVENT_SYSTEM_FOREGROUND,
-      EVENT_SYSTEM_SWITCHEND,
-      null,
-      winEventCb,
-      0,
-      0,
-      WINEVENT_SKIPOWNPROCESS,
-    );
-    winEventHookObj = SetWinEventHook(
-      EVENT_OBJECT_SHOW,
-      EVENT_OBJECT_FOCUS,
-      null,
-      winEventCb,
-      0,
-      0,
-      WINEVENT_SKIPOWNPROCESS,
-    );
+    if (!options?.skipCaptureExclusion) {
+      winEventCb = koffi.register(
+        (_hook: unknown, event: number, _hwnd: unknown, idObject: number) => {
+          if (event === EVENT_OBJECT_SHOW && idObject !== OBJID_WINDOW) {
+            return;
+          }
+          raiseAll();
+        },
+        koffi.pointer(WinEventProcProto),
+      );
+      winEventHookFg = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_FOREGROUND,
+        null,
+        winEventCb,
+        0,
+        0,
+        WINEVENT_SKIPOWNPROCESS,
+      );
+      winEventHookObj = SetWinEventHook(
+        EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_SHOW,
+        null,
+        winEventCb,
+        0,
+        0,
+        WINEVENT_SKIPOWNPROCESS,
+      );
 
-    keepTopTimer = setInterval(raiseAll, 150);
+      keepTopTimer = setInterval(raiseAll, 400);
+    }
   };
 
   return { showAll, hideAll, raiseAll };
@@ -389,7 +401,7 @@ function createElectronOverlayController(): OverlayController {
     }
   };
 
-  const showAll = () => {
+  const showAll = (_options?: OverlayShowOptions) => {
     hideAll();
     const displays = screen.getAllDisplays();
     const html = `<!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#000000;color:#f8fafc;font-family:-apple-system,Segoe UI,sans-serif;font-size:28px;font-weight:600;overflow:hidden;cursor:none;user-select:none;">${FOCUS_OVERLAY_MESSAGE}</body></html>`;
@@ -722,18 +734,27 @@ function createPlatformInputBlocker(): InputBlocker {
   };
 }
 
+function createPlatformVirtualDisplayController(): VirtualDisplayController {
+  if (process.platform === 'win32') return createWin32VirtualDisplayController();
+  return createNoopVirtualDisplayController();
+}
+
 export class FocusModeManager {
   private enabled = false;
+  private virtualSession: VirtualDisplaySession | null = null;
   private readonly overlay: OverlayController;
   private readonly inputBlocker: InputBlocker;
+  private readonly virtualDisplay: VirtualDisplayController;
 
   constructor(
     private readonly onPanicExit: () => void,
     overlay?: OverlayController,
     inputBlocker?: InputBlocker,
+    virtualDisplay?: VirtualDisplayController,
   ) {
     this.overlay = overlay ?? createPlatformOverlayController();
     this.inputBlocker = inputBlocker ?? createPlatformInputBlocker();
+    this.virtualDisplay = virtualDisplay ?? createPlatformVirtualDisplayController();
   }
 
   get isAvailable(): boolean {
@@ -744,9 +765,17 @@ export class FocusModeManager {
     return this.enabled;
   }
 
+  get isVirtualDisplayActive(): boolean {
+    return this.virtualSession !== null;
+  }
+
   setEnabled(enabled: boolean): { ok: boolean; error?: string } {
     if (!enabled) {
       this.restore();
+      return { ok: true };
+    }
+
+    if (this.enabled) {
       return { ok: true };
     }
 
@@ -755,10 +784,24 @@ export class FocusModeManager {
     }
 
     try {
-      this.overlay.showAll();
+      const session = this.virtualDisplay.isAvailable() ? this.virtualDisplay.activate(0, 0) : null;
+      this.virtualSession = session;
+
+      if (session) {
+        this.overlay.showAll({
+          excludePrimaryOrigin: true,
+          skipCaptureExclusion: true,
+          hideCursor: false,
+        });
+        this.virtualDisplay.moveUserWindowsToPrimary(session.virtualWidth, session.virtualHeight, process.pid);
+        this.virtualDisplay.clipCursorToPrimary(session.virtualWidth, session.virtualHeight);
+      } else {
+        this.overlay.showAll();
+      }
+
       const locked = this.inputBlocker.enable(this.onPanicExit);
       if (!locked) {
-        this.overlay.hideAll();
+        this.cleanupDisplayResources();
         return {
           ok: false,
           error:
@@ -778,17 +821,27 @@ export class FocusModeManager {
     }
   }
 
+  private cleanupDisplayResources(): void {
+    this.virtualDisplay.releaseCursorClip();
+    this.overlay.hideAll();
+    if (this.virtualSession) {
+      this.virtualDisplay.restoreMovedWindows();
+      this.virtualDisplay.restore();
+      this.virtualSession = null;
+    }
+    this.enabled = false;
+  }
+
   restore(): void {
     try {
       this.inputBlocker.disable();
     } finally {
-      this.overlay.hideAll();
-      this.enabled = false;
+      this.cleanupDisplayResources();
     }
   }
 
   raiseOverlays(): void {
-    if (this.enabled) {
+    if (this.enabled && !this.virtualSession) {
       this.overlay.raiseAll?.();
     }
   }

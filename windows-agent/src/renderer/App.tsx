@@ -97,6 +97,7 @@ export const App: React.FC = () => {
   const peersRef = useRef<Map<string, AgentPeer>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const meetIdRef = useRef<string>(meetId);
+  const platformRef = useRef<string | undefined>(undefined);
 
   const refreshSources = async () => {
     const list = await window.agentApi.listScreenSources();
@@ -127,6 +128,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void window.agentApi.getPlatformInfo().then((info) => {
+      platformRef.current = info.platform;
       setPlatformInfo(info);
       if (info.platform === 'darwin') {
         setDeviceName((prev) => (prev === 'Windows Desktop' ? 'Mac Desktop' : prev));
@@ -146,8 +148,33 @@ export const App: React.FC = () => {
       setStatusLog(`Control revoked locally (${reason}).`);
     });
 
+    const unsubCaptureSwitch = window.agentApi.onCaptureSwitch((payload) => {
+      setSelectedSourceId(payload.sourceId);
+      const currentStream = streamRef.current;
+      if (!currentStream) return;
+
+      void (async () => {
+        try {
+          const nextStream = await captureDesktopStream(payload.sourceId, platformRef.current);
+          const nextVideoTrack = nextStream.getVideoTracks()[0];
+          if (!nextVideoTrack) {
+            nextStream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          for (const peer of peersRef.current.values()) {
+            await peer.replaceVideoTrack(nextVideoTrack);
+          }
+          currentStream.getTracks().forEach((t) => t.stop());
+          streamRef.current = nextStream;
+        } catch (err) {
+          setStatusLog(`Display stream switch failed: ${err instanceof Error ? err.message : 'unknown error'}`);
+        }
+      })();
+    });
+
     return () => {
       unsubRevoked();
+      unsubCaptureSwitch();
       stopHosting();
     };
   }, []);

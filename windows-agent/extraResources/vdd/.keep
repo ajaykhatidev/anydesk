@@ -1,0 +1,1 @@
+# Keep extraResources/vdd directory tracked for electron-builder; CI populates VDD binaries here.

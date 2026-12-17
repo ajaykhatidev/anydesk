@@ -64,4 +64,24 @@ contextBridge.exposeInMainWorld('agentApi', {
     ipcRenderer.on('control:revoked-by-host', listener);
     return () => ipcRenderer.removeListener('control:revoked-by-host', listener);
   },
+  onCaptureSwitch: (
+    cb: (payload: {
+      sourceId: string;
+      displayId: string;
+      bounds: { x: number; y: number; width: number; height: number };
+      scaleFactor: number;
+    }) => void,
+  ): (() => void) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: {
+        sourceId: string;
+        displayId: string;
+        bounds: { x: number; y: number; width: number; height: number };
+        scaleFactor: number;
+      },
+    ) => cb(payload);
+    ipcRenderer.on('screen:capture-switch', listener);
+    return () => ipcRenderer.removeListener('screen:capture-switch', listener);
+  },
 });
