@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { ControlState, MouseButton, RemoteInputEvent } from '@anydesk/shared';
+import type { ControlState, MouseButton, RemoteInputEvent, TransportRoute } from '@anydesk/shared';
 import type { FileSendResult } from '../webrtc/ControllerPeer';
 import { clientPointToNormalized, computeRenderedVideoRect, normalizeWheelDeltas } from '../lib/videoCoords';
 import { isMacClient, shouldPreventBrowserDefault, translateKeyForHost } from '../lib/keyTranslate';
@@ -11,6 +11,7 @@ interface RemoteControlStageProps {
   dataChannelReady: boolean;
   fileChannelReady: boolean;
   connectionState: RTCPeerConnectionState | 'new';
+  transportRoute?: TransportRoute;
   hasTurnConfigured: boolean;
   hostPlatform?: string;
   onRequestControl: () => void;
@@ -35,6 +36,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   dataChannelReady,
   fileChannelReady,
   connectionState,
+  transportRoute = 'unknown',
   hasTurnConfigured,
   hostPlatform,
   onRequestControl,
@@ -343,7 +345,13 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
                 : 'View Only'}
           </span>
           <span style={{ fontSize: 12, color: '#9ca3af' }}>
-            WebRTC: {connectionState} · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'} · TURN:{' '}
+            WebRTC: {connectionState}
+            {connectionState === 'connected' && transportRoute !== 'unknown'
+              ? transportRoute === 'direct'
+                ? ' (Direct P2P · 0 TURN)'
+                : ' (TURN Relay · Data Saver)'
+              : ''}{' '}
+            · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'} · TURN:{' '}
             {hasTurnConfigured ? 'Configured' : 'Off'}
           </span>
         </div>

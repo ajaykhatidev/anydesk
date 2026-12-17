@@ -6,6 +6,7 @@ import type {
   RemoteInputEvent,
   RoomStateSnapshot,
   SessionDescriptionData,
+  TransportRoute,
 } from '@anydesk/shared';
 import { fetchIceServers } from './lib/ice';
 import { detectMacArch, detectVisitorOs, type VisitorOs } from './lib/platform';
@@ -36,6 +37,7 @@ interface ScreenSlotState {
   room: RoomStateSnapshot | null;
   stream: MediaStream | null;
   connectionState: RTCPeerConnectionState | 'new';
+  transportRoute: TransportRoute;
   dataChannelReady: boolean;
   fileChannelReady: boolean;
   displayBlackout: boolean;
@@ -144,6 +146,7 @@ export const App: React.FC = () => {
         room: null,
         stream: null,
         connectionState: 'new',
+        transportRoute: 'unknown',
         dataChannelReady: false,
         fileChannelReady: false,
         displayBlackout: false,
@@ -215,6 +218,7 @@ export const App: React.FC = () => {
             room: snapshot,
             stream: null,
             connectionState: 'new',
+            transportRoute: 'unknown',
             dataChannelReady: false,
             fileChannelReady: false,
             displayBlackout: false,
@@ -234,6 +238,7 @@ export const App: React.FC = () => {
         onConnectionStateChange: (state) => updateSlot(slotId, (s) => ({ ...s, connectionState: state })),
         onDataChannelStateChange: (ready) => updateSlot(slotId, (s) => ({ ...s, dataChannelReady: ready })),
         onFileChannelStateChange: (ready) => updateSlot(slotId, (s) => ({ ...s, fileChannelReady: ready })),
+        onTransportRouteChange: (route) => updateSlot(slotId, (s) => ({ ...s, transportRoute: route })),
       });
       conn.peer = peer;
 
@@ -882,6 +887,7 @@ export const App: React.FC = () => {
             dataChannelReady={activeStageSlot.dataChannelReady}
             fileChannelReady={activeStageSlot.fileChannelReady}
             connectionState={activeStageSlot.connectionState}
+            transportRoute={activeStageSlot.transportRoute}
             hasTurnConfigured={hasTurnConfigured}
             hostPlatform={activeStageSlot.room?.agent?.platform}
             onRequestControl={() => handleRequestControl(activeStageSlot.slotId)}

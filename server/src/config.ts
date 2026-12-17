@@ -18,6 +18,26 @@ export interface ServerConfig {
   cloudflareTurnApiToken?: string;
 }
 
+function appendTurnGroup(
+  iceServers: IceServerConfig[],
+  rawUrls: string | undefined,
+  username: string | undefined,
+  credential: string | undefined,
+): void {
+  if (!rawUrls) return;
+  const turnUrls = rawUrls
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const url of turnUrls) {
+    iceServers.push({
+      urls: url,
+      username: username || undefined,
+      credential: credential || undefined,
+    });
+  }
+}
+
 export function loadConfig(): ServerConfig {
   const port = Number.parseInt(process.env.PORT ?? '4000', 10) || 4000;
   const rawOrigin = (process.env.CORS_ORIGIN ?? '*').trim();
@@ -40,18 +60,8 @@ export function loadConfig(): ServerConfig {
   const cloudflareTurnKeyId = process.env.CLOUDFLARE_TURN_KEY_ID?.trim() || undefined;
   const cloudflareTurnApiToken = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim() || undefined;
 
-  if (process.env.TURN_URL) {
-    const turnUrls = process.env.TURN_URL.split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const url of turnUrls) {
-      iceServers.push({
-        urls: url,
-        username: process.env.TURN_USERNAME || undefined,
-        credential: process.env.TURN_CREDENTIAL || undefined,
-      });
-    }
-  }
+  appendTurnGroup(iceServers, process.env.TURN_URL, process.env.TURN_USERNAME, process.env.TURN_CREDENTIAL);
+  appendTurnGroup(iceServers, process.env.TURN_URL_2, process.env.TURN_USERNAME_2, process.env.TURN_CREDENTIAL_2);
 
   return {
     port,

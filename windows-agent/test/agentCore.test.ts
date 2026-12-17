@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { classifyIceStats } from '@anydesk/shared';
 import { ControlGuard } from '../src/main/security/controlGuard.js';
 import { mapBrowserCodeToWindowsVK } from '../src/main/input/keyMap.js';
 import { mapBrowserCodeToMacVK, kCGEventFlagMaskCommand } from '../src/main/input/macKeyMap.js';
@@ -235,4 +236,25 @@ test('FocusModeManager uses Virtual Display mode when available and restores top
     'windows:restore',
     'vdd:restore',
   ]);
+});
+
+test('classifyIceStats distinguishes direct P2P vs TURN relay candidate pairs', () => {
+  assert.equal(
+    classifyIceStats([
+      { type: 'transport', selectedCandidatePairId: 'pair-1' },
+      { type: 'candidate-pair', id: 'pair-1', localCandidateId: 'c1', remoteCandidateId: 'c2' },
+      { type: 'local-candidate', id: 'c1', candidateType: 'srflx' },
+      { type: 'remote-candidate', id: 'c2', candidateType: 'host' },
+    ]),
+    'direct',
+  );
+
+  assert.equal(
+    classifyIceStats([
+      { type: 'candidate-pair', id: 'pair-2', nominated: true, localCandidateId: 'c3', remoteCandidateId: 'c4' },
+      { type: 'local-candidate', id: 'c3', candidateType: 'relay' },
+      { type: 'remote-candidate', id: 'c4', candidateType: 'srflx' },
+    ]),
+    'relay',
+  );
 });

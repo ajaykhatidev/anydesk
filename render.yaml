@@ -18,6 +18,12 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      - key: TURN_URL_2
+        sync: false
+      - key: TURN_USERNAME_2
+        sync: false
+      - key: TURN_CREDENTIAL_2
+        sync: false
       - key: METERED_DOMAIN
         sync: false
       - key: METERED_API_KEY

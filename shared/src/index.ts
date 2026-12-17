@@ -117,6 +117,67 @@ export interface WebRTCSignalPayload {
   candidate?: IceCandidateData;
 }
 
+export type TransportRoute = 'direct' | 'relay' | 'unknown';
+
+interface StatsLikeRecord {
+  id?: string;
+  type?: string;
+  selectedCandidatePairId?: string;
+  nominated?: boolean;
+  selected?: boolean;
+  state?: string;
+  localCandidateId?: string;
+  remoteCandidateId?: string;
+  candidateType?: string;
+}
+
+export function classifyIceStats(entries: Iterable<unknown>): TransportRoute {
+  const candidates = new Map<string, string>();
+  const pairs = new Map<string, StatsLikeRecord>();
+  let transportSelectedPairId: string | undefined;
+
+  for (const raw of entries) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as StatsLikeRecord;
+    if (item.type === 'transport' && item.selectedCandidatePairId) {
+      transportSelectedPairId = item.selectedCandidatePairId;
+    } else if (item.type === 'candidate-pair' && item.id) {
+      pairs.set(item.id, item);
+    } else if (
+      (item.type === 'local-candidate' || item.type === 'remote-candidate') &&
+      item.id &&
+      typeof item.candidateType === 'string'
+    ) {
+      candidates.set(item.id, item.candidateType);
+    }
+  }
+
+  let activePair = transportSelectedPairId ? pairs.get(transportSelectedPairId) : undefined;
+  if (!activePair) {
+    for (const pair of pairs.values()) {
+      if (pair.nominated || pair.selected) {
+        activePair = pair;
+        break;
+      }
+      if (!activePair && pair.state === 'succeeded') {
+        activePair = pair;
+      }
+    }
+  }
+
+  if (!activePair) return 'unknown';
+
+  const localType = activePair.localCandidateId ? candidates.get(activePair.localCandidateId) : undefined;
+  const remoteType = activePair.remoteCandidateId ? candidates.get(activePair.remoteCandidateId) : undefined;
+  if (localType === 'relay' || remoteType === 'relay') {
+    return 'relay';
+  }
+  if (localType || remoteType) {
+    return 'direct';
+  }
+  return 'unknown';
+}
+
 export function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   if (value < 0) return 0;

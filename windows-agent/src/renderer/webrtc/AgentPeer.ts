@@ -1,4 +1,5 @@
 import {
+  classifyIceStats,
   DATA_CHANNEL_FILE,
   DATA_CHANNEL_RELIABLE,
   DATA_CHANNEL_UNRELIABLE,
@@ -8,6 +9,7 @@ import {
   type IceCandidateData,
   type RemoteInputEvent,
   type SessionDescriptionData,
+  type TransportRoute,
 } from '@anydesk/shared';
 import type { Socket } from 'socket.io-client';
 
@@ -39,6 +41,7 @@ export class AgentPeer {
   private activeFileTransferId: string | null = null;
   private fileQueue: Promise<void> = Promise.resolve();
   private videoSender: RTCRtpSender | null = null;
+  private activeRoute: TransportRoute = 'unknown';
 
   constructor(private readonly opts: AgentPeerOptions) {
     this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
@@ -80,6 +83,9 @@ export class AgentPeer {
     };
 
     this.pc.onconnectionstatechange = () => {
+      if (this.pc.connectionState === 'connected') {
+        void this.adaptBitrateForRoute();
+      }
       this.opts.onConnectionStateChange?.(this.pc.connectionState);
     };
   }
@@ -193,16 +199,27 @@ export class AgentPeer {
     };
   }
 
+  private async adaptBitrateForRoute(): Promise<void> {
+    try {
+      const stats = await this.pc.getStats();
+      this.activeRoute = classifyIceStats(stats.values());
+    } catch {
+      this.activeRoute = 'unknown';
+    }
+    await this.tuneVideoSender();
+  }
+
   private async tuneVideoSender(): Promise<void> {
     if (!this.videoSender) return;
+    const isRelay = this.activeRoute === 'relay';
     try {
       const params = this.videoSender.getParameters();
-      params.degradationPreference = 'maintain-framerate';
+      params.degradationPreference = isRelay ? 'maintain-resolution' : 'maintain-framerate';
       if (Array.isArray(params.encodings) && params.encodings.length > 0) {
         params.encodings[0] = {
           ...params.encodings[0],
-          maxFramerate: 60,
-          maxBitrate: 6_000_000,
+          maxFramerate: isRelay ? 24 : 60,
+          maxBitrate: isRelay ? 1_500_000 : 6_000_000,
         };
       }
       await this.videoSender.setParameters(params);

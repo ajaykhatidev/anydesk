@@ -1,4 +1,5 @@
 import {
+  classifyIceStats,
   DATA_CHANNEL_FILE,
   DATA_CHANNEL_RELIABLE,
   DATA_CHANNEL_UNRELIABLE,
@@ -9,6 +10,7 @@ import {
   type RemoteInputEvent,
   type SessionDescriptionData,
   type IceCandidateData,
+  type TransportRoute,
 } from '@anydesk/shared';
 import type { Socket } from 'socket.io-client';
 
@@ -23,6 +25,7 @@ export interface ControllerPeerCallbacks {
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
   onDataChannelStateChange: (ready: boolean) => void;
   onFileChannelStateChange?: (ready: boolean) => void;
+  onTransportRouteChange?: (route: TransportRoute) => void;
 }
 
 const MOUSE_MOVE_INTERVAL_MS = 16; // ~60Hz
@@ -77,7 +80,18 @@ export class ControllerPeer {
     };
 
     this.pc.onconnectionstatechange = () => {
-      this.callbacks.onConnectionStateChange(this.pc.connectionState);
+      const state = this.pc.connectionState;
+      this.callbacks.onConnectionStateChange(state);
+      if (state === 'connected') {
+        void this.pc
+          .getStats()
+          .then((stats) => {
+            this.callbacks.onTransportRouteChange?.(classifyIceStats(stats.values()));
+          })
+          .catch(() => undefined);
+      } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+        this.callbacks.onTransportRouteChange?.('unknown');
+      }
     };
 
     this.pc.ondatachannel = (event) => {
