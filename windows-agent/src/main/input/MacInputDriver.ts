@@ -28,6 +28,8 @@ const kCGMouseButtonRight = 1;
 const kCGMouseButtonCenter = 2;
 
 const kCGScrollEventUnitPixel = 0;
+const kCGEventSourceUserData = 42;
+export const REMOTE_INPUT_USER_DATA = 0x414e5944;
 
 function createMacQuartzApi(): MacQuartzApi | null {
   if (process.platform !== 'darwin') {
@@ -53,6 +55,9 @@ function createMacQuartzApi(): MacQuartzApi | null {
     'void *CGEventCreateKeyboardEvent(void *source, uint16 virtualKey, bool keyDown)',
   );
   const CGEventSetFlags = cg.func('void CGEventSetFlags(void *event, uint64 flags)');
+  const CGEventSetIntegerValueField = cg.func(
+    'void CGEventSetIntegerValueField(void *event, uint32 field, int64 value)',
+  );
   const CGEventPost = cg.func('void CGEventPost(uint32 tap, void *event)');
   const CFRelease = cg.func('void CFRelease(void *cf)');
 
@@ -60,6 +65,7 @@ function createMacQuartzApi(): MacQuartzApi | null {
     postMouseEvent(mouseType, x, y, mouseButton, flags) {
       const ev = CGEventCreateMouseEvent(null, mouseType, { x, y }, mouseButton);
       if (!ev) return;
+      CGEventSetIntegerValueField(ev, kCGEventSourceUserData, REMOTE_INPUT_USER_DATA);
       if (flags !== 0) {
         CGEventSetFlags(ev, flags);
       }
@@ -69,12 +75,14 @@ function createMacQuartzApi(): MacQuartzApi | null {
     postScrollEvent(deltaY, deltaX) {
       const ev = CGEventCreateScrollWheelEvent(null, kCGScrollEventUnitPixel, 2, deltaY, deltaX);
       if (!ev) return;
+      CGEventSetIntegerValueField(ev, kCGEventSourceUserData, REMOTE_INPUT_USER_DATA);
       CGEventPost(kCGHIDEventTap, ev);
       CFRelease(ev);
     },
     postKeyboardEvent(vk, keyDown, flags) {
       const ev = CGEventCreateKeyboardEvent(null, vk, keyDown);
       if (!ev) return;
+      CGEventSetIntegerValueField(ev, kCGEventSourceUserData, REMOTE_INPUT_USER_DATA);
       CGEventSetFlags(ev, flags);
       CGEventPost(kCGHIDEventTap, ev);
       CFRelease(ev);

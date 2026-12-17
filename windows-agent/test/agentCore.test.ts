@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { ControlGuard } from '../src/main/security/controlGuard.js';
 import { mapBrowserCodeToWindowsVK } from '../src/main/input/keyMap.js';
 import { mapBrowserCodeToMacVK, kCGEventFlagMaskCommand } from '../src/main/input/macKeyMap.js';
-import { MacInputDriver, mapNormalizedToMacPoint } from '../src/main/input/MacInputDriver.js';
-import { mapNormalizedToVirtualDesktop, WindowsInputDriver } from '../src/main/input/WindowsInputDriver.js';
+import { MacInputDriver, mapNormalizedToMacPoint, REMOTE_INPUT_USER_DATA } from '../src/main/input/MacInputDriver.js';
+import { mapNormalizedToVirtualDesktop, REMOTE_INPUT_EXTRA_INFO, WindowsInputDriver } from '../src/main/input/WindowsInputDriver.js';
+import { FocusModeManager } from '../src/main/focusMode.js';
 
 test('ControlGuard blocks input until consent is granted and matches controllerId', async () => {
   const actions: string[] = [];
@@ -104,4 +105,59 @@ test('MacInputDriver maps logical coordinates, drag events, and Cmd modifier fla
 
   await driver.releaseAllKeys();
   assert.deepEqual(driver.getPressedKeysSnapshot(), []);
+});
+
+test('FocusModeManager enables overlay + input blocker and restores cleanly on failure or disable', () => {
+  const trace: string[] = [];
+  let panicCount = 0;
+
+  const focus = new FocusModeManager(
+    () => {
+      panicCount += 1;
+    },
+    {
+      showAll: () => trace.push('overlay:show'),
+      hideAll: () => trace.push('overlay:hide'),
+    },
+    {
+      isSupported: true,
+      enable: (onPanic) => {
+        trace.push('input:lock');
+        assert.equal(typeof onPanic, 'function');
+        return true;
+      },
+      disable: () => trace.push('input:unlock'),
+    },
+  );
+
+  assert.equal(focus.isAvailable, true);
+  assert.deepEqual(focus.setEnabled(true), { ok: true });
+  assert.equal(focus.isEnabled, true);
+  assert.deepEqual(trace, ['overlay:show', 'input:lock']);
+
+  // Restore unlocks input BEFORE hiding black overlay
+  focus.restore();
+  assert.equal(focus.isEnabled, false);
+  assert.deepEqual(trace, ['overlay:show', 'input:lock', 'input:unlock', 'overlay:hide']);
+
+  // Failure to lock local input rolls back overlay
+  const rollbackTrace: string[] = [];
+  const failingFocus = new FocusModeManager(
+    () => undefined,
+    {
+      showAll: () => rollbackTrace.push('overlay:show'),
+      hideAll: () => rollbackTrace.push('overlay:hide'),
+    },
+    {
+      isSupported: true,
+      enable: () => false,
+      disable: () => rollbackTrace.push('input:unlock'),
+    },
+  );
+  const res = failingFocus.setEnabled(true);
+  assert.equal(res.ok, false);
+  assert.equal(failingFocus.isEnabled, false);
+  assert.deepEqual(rollbackTrace, ['overlay:show', 'overlay:hide']);
+  assert.equal(panicCount, 0);
+  assert.equal(REMOTE_INPUT_EXTRA_INFO, REMOTE_INPUT_USER_DATA);
 });

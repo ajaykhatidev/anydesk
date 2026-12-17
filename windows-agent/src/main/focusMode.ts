@@ -1,0 +1,422 @@
+import { REMOTE_INPUT_USER_DATA } from './input/MacInputDriver';
+import { REMOTE_INPUT_EXTRA_INFO } from './input/WindowsInputDriver';
+
+export interface OverlayController {
+  showAll(): void;
+  hideAll(): void;
+}
+
+export interface InputBlocker {
+  readonly isSupported: boolean;
+  enable(onPanic: () => void): boolean;
+  disable(): void;
+}
+
+function createElectronOverlayController(): OverlayController {
+  // Lazy-require electron so unit tests run cleanly in plain Node.js
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { BrowserWindow, screen } = require('electron') as typeof import('electron');
+  const overlays: Electron.BrowserWindow[] = [];
+
+  const hideAll = () => {
+    while (overlays.length > 0) {
+      const win = overlays.pop();
+      if (win && !win.isDestroyed()) {
+        win.destroy();
+      }
+    }
+  };
+
+  const showAll = () => {
+    hideAll();
+    const displays = screen.getAllDisplays();
+    const html = '<!doctype html><html><body style="margin:0;background:#000000;overflow:hidden;cursor:none;"></body></html>';
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+
+    for (const display of displays) {
+      const win = new BrowserWindow({
+        x: display.bounds.x,
+        y: display.bounds.y,
+        width: display.bounds.width,
+        height: display.bounds.height,
+        frame: false,
+        transparent: false,
+        backgroundColor: '#000000',
+        hasShadow: false,
+        roundedCorners: false,
+        enableLargerThanScreen: true,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        focusable: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+
+      win.setBounds(display.bounds);
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      win.setContentProtection(true);
+      win.setIgnoreMouseEvents(true);
+      void win.loadURL(dataUrl);
+      win.showInactive();
+      overlays.push(win);
+    }
+  };
+
+  return { showAll, hideAll };
+}
+
+function createWindowsInputBlocker(): InputBlocker {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const koffi = require('koffi');
+  const user32 = koffi.load('user32.dll');
+  const kernel32 = koffi.load('kernel32.dll');
+
+  const WH_KEYBOARD_LL = 13;
+  const WH_MOUSE_LL = 14;
+  const WM_KEYDOWN = 0x0100;
+  const WM_KEYUP = 0x0101;
+  const WM_SYSKEYDOWN = 0x0104;
+  const WM_SYSKEYUP = 0x0105;
+  const LLMHF_INJECTED = 0x01;
+  const LLKHF_INJECTED = 0x10;
+
+  const POINT = koffi.struct('FOCUS_POINT', {
+    x: 'int32',
+    y: 'int32',
+  });
+
+  const MSLLHOOKSTRUCT = koffi.struct('FOCUS_MSLLHOOKSTRUCT', {
+    pt: POINT,
+    mouseData: 'uint32',
+    flags: 'uint32',
+    time: 'uint32',
+    dwExtraInfo: 'uintptr_t',
+  });
+
+  const KBDLLHOOKSTRUCT = koffi.struct('FOCUS_KBDLLHOOKSTRUCT', {
+    vkCode: 'uint32',
+    scanCode: 'uint32',
+    flags: 'uint32',
+    time: 'uint32',
+    dwExtraInfo: 'uintptr_t',
+  });
+
+  const LowLevelHookProc = koffi.proto(
+    'intptr_t __stdcall FocusLowLevelHookProc(int32 nCode, uintptr_t wParam, void *lParam)',
+  );
+
+  const SetWindowsHookExW = user32.func(
+    'void * __stdcall SetWindowsHookExW(int32 idHook, FocusLowLevelHookProc *lpfn, void *hmod, uint32 dwThreadId)',
+  );
+  const UnhookWindowsHookEx = user32.func('bool __stdcall UnhookWindowsHookEx(void *hhk)');
+  const CallNextHookEx = user32.func(
+    'intptr_t __stdcall CallNextHookEx(void *hhk, int32 nCode, uintptr_t wParam, void *lParam)',
+  );
+  const GetModuleHandleW = kernel32.func('void * __stdcall GetModuleHandleW(const char16 *lpModuleName)');
+
+  const MODIFIER_VKS = new Set([0x10, 0x11, 0x12, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5]);
+  const heldModifiers = new Set<number>();
+
+  let mouseHook: unknown = null;
+  let keyboardHook: unknown = null;
+  let mouseCb: unknown = null;
+  let keyboardCb: unknown = null;
+
+  const disable = () => {
+    if (mouseHook) {
+      UnhookWindowsHookEx(mouseHook);
+      mouseHook = null;
+    }
+    if (keyboardHook) {
+      UnhookWindowsHookEx(keyboardHook);
+      keyboardHook = null;
+    }
+    if (mouseCb) {
+      koffi.unregister(mouseCb);
+      mouseCb = null;
+    }
+    if (keyboardCb) {
+      koffi.unregister(keyboardCb);
+      keyboardCb = null;
+    }
+    heldModifiers.clear();
+  };
+
+  const enable = (onPanic: () => void): boolean => {
+    disable();
+    const hMod = GetModuleHandleW(null);
+
+    mouseCb = koffi.register((nCode: number, wParam: number, lParam: unknown) => {
+      if (nCode < 0) return CallNextHookEx(null, nCode, wParam, lParam);
+      const info = koffi.decode(lParam, MSLLHOOKSTRUCT) as { flags: number; dwExtraInfo: number | bigint };
+      const isRemote = (info.flags & LLMHF_INJECTED) !== 0 && Number(info.dwExtraInfo) === REMOTE_INPUT_EXTRA_INFO;
+      if (isRemote) return CallNextHookEx(null, nCode, wParam, lParam);
+      return 1;
+    }, koffi.pointer(LowLevelHookProc));
+
+    keyboardCb = koffi.register((nCode: number, wParam: number, lParam: unknown) => {
+      if (nCode < 0) return CallNextHookEx(null, nCode, wParam, lParam);
+      const info = koffi.decode(lParam, KBDLLHOOKSTRUCT) as {
+        vkCode: number;
+        flags: number;
+        dwExtraInfo: number | bigint;
+      };
+      const isRemote = (info.flags & LLKHF_INJECTED) !== 0 && Number(info.dwExtraInfo) === REMOTE_INPUT_EXTRA_INFO;
+      if (isRemote) return CallNextHookEx(null, nCode, wParam, lParam);
+
+      const isDown = wParam === WM_KEYDOWN || wParam === WM_SYSKEYDOWN;
+      const isUp = wParam === WM_KEYUP || wParam === WM_SYSKEYUP;
+
+      if (MODIFIER_VKS.has(info.vkCode)) {
+        if (isDown) heldModifiers.add(info.vkCode);
+        else if (isUp) heldModifiers.delete(info.vkCode);
+      } else if (isDown && info.vkCode === 0x58) {
+        const hasCtrl = heldModifiers.has(0x11) || heldModifiers.has(0xa2) || heldModifiers.has(0xa3);
+        const hasAlt = heldModifiers.has(0x12) || heldModifiers.has(0xa4) || heldModifiers.has(0xa5);
+        const hasShift = heldModifiers.has(0x10) || heldModifiers.has(0xa0) || heldModifiers.has(0xa1);
+        if (hasCtrl && hasAlt && hasShift) {
+          heldModifiers.clear();
+          setImmediate(onPanic);
+        }
+      }
+
+      return 1;
+    }, koffi.pointer(LowLevelHookProc));
+
+    mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseCb, hMod, 0);
+    keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardCb, hMod, 0);
+
+    if (!mouseHook || !keyboardHook) {
+      disable();
+      return false;
+    }
+    return true;
+  };
+
+  return { isSupported: true, enable, disable };
+}
+
+function createMacInputBlocker(): InputBlocker {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const koffi = require('koffi');
+  const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+  const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
+
+  const kCGHIDEventTap = 0;
+  const kCGHeadInsertEventTap = 0;
+  const kCGEventTapOptionDefault = 0;
+  const kCGEventSourceUserData = 42;
+  const kCGKeyboardEventKeycode = 9;
+  const kCGEventKeyDown = 10;
+  const kCGEventTapDisabledByTimeout = 0xfffffffe;
+  const kCGEventTapDisabledByUserInput = 0xffffffff;
+  const kCFStringEncodingUTF8 = 0x08000100;
+
+  const EVENT_MASK =
+    (1n << 1n) | // leftMouseDown
+    (1n << 2n) | // leftMouseUp
+    (1n << 3n) | // rightMouseDown
+    (1n << 4n) | // rightMouseUp
+    (1n << 5n) | // mouseMoved
+    (1n << 6n) | // leftMouseDragged
+    (1n << 7n) | // rightMouseDragged
+    (1n << 10n) | // keyDown
+    (1n << 11n) | // keyUp
+    (1n << 12n) | // flagsChanged
+    (1n << 22n) | // scrollWheel
+    (1n << 25n) | // otherMouseDown
+    (1n << 26n) | // otherMouseUp
+    (1n << 27n); // otherMouseDragged
+
+  const CGEventTapCallBack = koffi.proto(
+    'void *FocusCGEventTapCallBack(void *proxy, uint32 type, void *event, void *userInfo)',
+  );
+
+  const CGEventTapCreate = cg.func(
+    'void *CGEventTapCreate(uint32 tap, uint32 place, uint32 options, uint64 eventsOfInterest, FocusCGEventTapCallBack *callback, void *userInfo)',
+  );
+  const CGEventTapEnable = cg.func('void CGEventTapEnable(void *tap, bool enable)');
+  const CGEventGetIntegerValueField = cg.func('int64 CGEventGetIntegerValueField(void *event, uint32 field)');
+  const CGEventGetFlags = cg.func('uint64 CGEventGetFlags(void *event)');
+
+  const CFMachPortCreateRunLoopSource = cf.func(
+    'void *CFMachPortCreateRunLoopSource(void *allocator, void *port, int64 order)',
+  );
+  const CFMachPortInvalidate = cf.func('void CFMachPortInvalidate(void *port)');
+  const CFRunLoopGetMain = cf.func('void *CFRunLoopGetMain()');
+  const CFRunLoopAddSource = cf.func('void CFRunLoopAddSource(void *rl, void *source, void *mode)');
+  const CFRunLoopRemoveSource = cf.func('void CFRunLoopRemoveSource(void *rl, void *source, void *mode)');
+  const CFStringCreateWithCString = cf.func(
+    'void *CFStringCreateWithCString(void *alloc, const char *cStr, uint32 encoding)',
+  );
+  const CFRelease = cf.func('void CFRelease(void *cf)');
+
+  let tapPort: unknown = null;
+  let runLoopSource: unknown = null;
+  let modeString: unknown = null;
+  let tapCb: unknown = null;
+
+  const disable = () => {
+    if (tapPort) {
+      CGEventTapEnable(tapPort, false);
+    }
+    if (runLoopSource && modeString) {
+      CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, modeString);
+      CFRelease(runLoopSource);
+      runLoopSource = null;
+    }
+    if (tapPort) {
+      CFMachPortInvalidate(tapPort);
+      CFRelease(tapPort);
+      tapPort = null;
+    }
+    if (modeString) {
+      CFRelease(modeString);
+      modeString = null;
+    }
+    if (tapCb) {
+      koffi.unregister(tapCb);
+      tapCb = null;
+    }
+  };
+
+  const enable = (onPanic: () => void): boolean => {
+    disable();
+
+    tapCb = koffi.register((_proxy: unknown, type: number, event: unknown) => {
+      if (type === kCGEventTapDisabledByTimeout || type === kCGEventTapDisabledByUserInput) {
+        if (tapPort) CGEventTapEnable(tapPort, true);
+        return event;
+      }
+
+      const userData = Number(CGEventGetIntegerValueField(event, kCGEventSourceUserData));
+      if (userData === REMOTE_INPUT_USER_DATA) {
+        return event;
+      }
+
+      if (type === kCGEventKeyDown) {
+        const keycode = Number(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode));
+        const flags = Number(CGEventGetFlags(event));
+        const hasCmdOrCtrl = (flags & 0x100000) !== 0 || (flags & 0x40000) !== 0;
+        const hasAlt = (flags & 0x80000) !== 0;
+        const hasShift = (flags & 0x20000) !== 0;
+        // kVK_ANSI_X = 7
+        if (keycode === 7 && hasCmdOrCtrl && hasAlt && hasShift) {
+          setImmediate(onPanic);
+        }
+      }
+
+      return null;
+    }, koffi.pointer(CGEventTapCallBack));
+
+    tapPort = CGEventTapCreate(
+      kCGHIDEventTap,
+      kCGHeadInsertEventTap,
+      kCGEventTapOptionDefault,
+      EVENT_MASK,
+      tapCb,
+      null,
+    );
+    if (!tapPort) {
+      disable();
+      return false;
+    }
+
+    runLoopSource = CFMachPortCreateRunLoopSource(null, tapPort, 0);
+    modeString = CFStringCreateWithCString(null, 'kCFRunLoopCommonModes', kCFStringEncodingUTF8);
+    if (!runLoopSource || !modeString) {
+      disable();
+      return false;
+    }
+
+    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, modeString);
+    CGEventTapEnable(tapPort, true);
+    return true;
+  };
+
+  return { isSupported: true, enable, disable };
+}
+
+function createPlatformInputBlocker(): InputBlocker {
+  if (process.platform === 'win32') return createWindowsInputBlocker();
+  if (process.platform === 'darwin') return createMacInputBlocker();
+  return {
+    isSupported: false,
+    enable: () => false,
+    disable: () => undefined,
+  };
+}
+
+export class FocusModeManager {
+  private enabled = false;
+  private readonly overlay: OverlayController;
+  private readonly inputBlocker: InputBlocker;
+
+  constructor(
+    private readonly onPanicExit: () => void,
+    overlay?: OverlayController,
+    inputBlocker?: InputBlocker,
+  ) {
+    this.overlay = overlay ?? createElectronOverlayController();
+    this.inputBlocker = inputBlocker ?? createPlatformInputBlocker();
+  }
+
+  get isAvailable(): boolean {
+    return this.inputBlocker.isSupported;
+  }
+
+  get isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(enabled: boolean): { ok: boolean; error?: string } {
+    if (!enabled) {
+      this.restore();
+      return { ok: true };
+    }
+
+    if (!this.inputBlocker.isSupported) {
+      return { ok: false, error: 'Focus Mode is only supported on Windows and macOS.' };
+    }
+
+    try {
+      this.overlay.showAll();
+      const locked = this.inputBlocker.enable(this.onPanicExit);
+      if (!locked) {
+        this.overlay.hideAll();
+        return {
+          ok: false,
+          error:
+            process.platform === 'darwin'
+              ? 'Could not lock local input (ensure Accessibility permission is granted).'
+              : 'Could not lock local mouse and keyboard.',
+        };
+      }
+      this.enabled = true;
+      return { ok: true };
+    } catch (error) {
+      this.restore();
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Could not enable Focus Mode.',
+      };
+    }
+  }
+
+  restore(): void {
+    try {
+      this.inputBlocker.disable();
+    } finally {
+      this.overlay.hideAll();
+      this.enabled = false;
+    }
+  }
+}

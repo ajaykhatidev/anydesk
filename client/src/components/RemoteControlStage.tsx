@@ -415,20 +415,20 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
               >
                 Paste Text
               </button>
-              {!isMacHost && (
-                <button
-                  type="button"
-                  onClick={() => onToggleDisplayBlackout(!displayBlackout)}
-                  style={{
-                    ...secondaryBtnStyle,
-                    borderColor: displayBlackout ? '#16a34a' : undefined,
-                    color: displayBlackout ? '#bbf7d0' : undefined,
-                  }}
-                  title="Turn the host's physical display off while keeping remote viewing active"
-                >
-                  {displayBlackout ? 'Turn Host Screen On' : 'Turn Host Screen Off'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => onToggleDisplayBlackout(!displayBlackout)}
+                style={{
+                  ...secondaryBtnStyle,
+                  borderColor: displayBlackout ? '#16a34a' : undefined,
+                  background: displayBlackout ? '#065f46' : secondaryBtnStyle.background,
+                  color: displayBlackout ? '#a7f3d0' : undefined,
+                  fontWeight: displayBlackout ? 600 : secondaryBtnStyle.fontWeight,
+                }}
+                title="Black out the host's physical display and lock local mouse/keyboard while keeping remote control active"
+              >
+                {displayBlackout ? 'Focus Mode: ON' : 'Focus Mode'}
+              </button>
               <button
                 type="button"
                 disabled={!fileChannelReady}

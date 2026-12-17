@@ -6,7 +6,7 @@ import { WindowsInputDriver } from './input/WindowsInputDriver';
 import { ControlGuard } from './security/controlGuard';
 import { FileReceiver } from './files/fileReceiver';
 import { setOsFileClipboard } from './files/winClipboard';
-import { DisplayPower } from './displayPower';
+import { FocusModeManager } from './focusMode';
 import { WindowManager } from './windowManager';
 
 const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
@@ -15,7 +15,7 @@ let windowManager: WindowManager;
 let inputDriver: InputDriver;
 let controlGuard: ControlGuard;
 let fileReceiver: FileReceiver;
-let displayPower: DisplayPower;
+let focusMode: FocusModeManager;
 let inputQueue: Promise<void> = Promise.resolve();
 let isConsentPromptOpen = false;
 
@@ -52,16 +52,16 @@ async function listScreenSources() {
 }
 
 async function syncLocalRevokeOnly(): Promise<void> {
+  focusMode?.restore();
   await controlGuard.revoke();
-  displayPower?.restore();
   await fileReceiver?.abortAll();
   windowManager.hideKillSwitchPill();
   windowManager.updateTrayMenu(false);
 }
 
 async function triggerPanicRevoke(reason: string): Promise<void> {
+  focusMode?.restore();
   const revokedControllerId = await controlGuard.revoke();
-  displayPower?.restore();
   await fileReceiver?.abortAll();
   windowManager.hideKillSwitchPill();
   windowManager.updateTrayMenu(false);
@@ -77,7 +77,9 @@ app.whenReady().then(() => {
     process.platform === 'darwin'
       ? new MacInputDriver()
       : new WindowsInputDriver((pt) => screen.dipToScreenPoint(pt));
-  displayPower = new DisplayPower();
+  focusMode = new FocusModeManager(() => {
+    void triggerPanicRevoke('panic_shortcut');
+  });
 
   windowManager = new WindowManager(() => {
     void triggerPanicRevoke('tray_or_pill');
@@ -144,7 +146,7 @@ app.whenReady().then(() => {
         cancelId: 1,
         title: 'Remote Control Request',
         message: `${payload.controllerName} is requesting full control of your desktop.`,
-        detail: 'The controller can cover your displays with a black screen during the session. Windows stays active and unlocked. You can revoke control anytime with ' + PANIC_SHORTCUT + '; the display will be uncovered when control is revoked or hosting stops.',
+        detail: 'The controller can enable Focus Mode (blacking out your displays and locking local mouse/keyboard) during the session. You can exit Focus Mode and revoke control anytime with ' + PANIC_SHORTCUT + '.',
       });
 
       if (res.response === 0) {
@@ -171,9 +173,9 @@ app.whenReady().then(() => {
 
   ipcMain.handle('display:set-blackout', (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') {
-      return { ok: false, error: 'Invalid display power setting.' };
+      return { ok: false, error: 'Invalid Focus Mode setting.' };
     }
-    return displayPower.setBlackout(enabled);
+    return focusMode.setEnabled(enabled);
   });
 
   ipcMain.handle('display:set-blackout-remote', (_event, payload: { enabled: unknown; controllerId: unknown }) => {
@@ -186,7 +188,7 @@ app.whenReady().then(() => {
     ) {
       return { ok: false, error: 'Remote control is no longer active.' };
     }
-    return displayPower.setBlackout(payload.enabled);
+    return focusMode.setEnabled(payload.enabled);
   });
 
   ipcMain.on('control:input', (_event, payload: { senderId: string; event: unknown }) => {
@@ -225,7 +227,7 @@ app.whenReady().then(() => {
     platform: process.platform,
     nativeInputActive: inputDriver.isNativeActive,
     panicShortcut: PANIC_SHORTCUT,
-    displayPowerAvailable: displayPower.isAvailable,
+    displayPowerAvailable: focusMode.isAvailable,
   }));
 
   ipcMain.handle('agent:mac-permissions', () => getMacPermissions());
@@ -251,8 +253,8 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  focusMode?.restore();
   globalShortcut.unregisterAll();
-  displayPower?.restore();
   void inputDriver?.releaseAllKeys();
   windowManager?.destroy();
 });

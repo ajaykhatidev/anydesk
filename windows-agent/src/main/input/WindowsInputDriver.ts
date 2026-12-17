@@ -41,6 +41,7 @@ const SM_CXVIRTUALSCREEN = 78;
 const SM_CYVIRTUALSCREEN = 79;
 
 const WHEEL_DELTA = 120;
+export const REMOTE_INPUT_EXTRA_INFO = 0x414e5944;
 
 function createWin32Api(): Win32Api | null {
   if (process.platform !== 'win32') {
@@ -101,7 +102,7 @@ function createWin32Api(): Win32Api | null {
             mouseData,
             dwFlags,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: REMOTE_INPUT_EXTRA_INFO,
           },
         },
       };
@@ -116,7 +117,7 @@ function createWin32Api(): Win32Api | null {
             wScan: 0,
             dwFlags,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: REMOTE_INPUT_EXTRA_INFO,
           },
         },
       };

@@ -281,8 +281,8 @@ export const App: React.FC = () => {
       updateSlot(slotId, (s) => ({ ...s, displayBlackout: payload.enabled }));
       setStatusMsg(
         payload.enabled
-          ? `Host display turned off on ${cleanMeetId}. Remote desktop remains available.`
-          : `Host display turned on on ${cleanMeetId}.`,
+          ? `Focus Mode ON on ${cleanMeetId} — host screen blacked out & local input locked.`
+          : `Focus Mode OFF on ${cleanMeetId}.`,
       );
     });
 

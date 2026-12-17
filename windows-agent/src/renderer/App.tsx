@@ -330,9 +330,13 @@ export const App: React.FC = () => {
       async (payload: { meetId: string; controllerId: string; enabled: boolean }) => {
         const result = await window.agentApi.setDisplayBlackoutFromRemote(payload.enabled, payload.controllerId);
         if (result.ok) {
-          setStatusLog(payload.enabled ? 'Physical display turned off by remote controller.' : 'Physical display turned on by remote controller.');
+          setStatusLog(
+            payload.enabled
+              ? 'Focus Mode enabled by remote controller (display blacked out & local input locked).'
+              : 'Focus Mode disabled by remote controller.',
+          );
         } else {
-          setStatusLog(result.error ?? 'Could not change the physical display power.');
+          setStatusLog(result.error ?? 'Could not change Focus Mode.');
         }
         socket.emit('display-blackout-result', {
           meetId: payload.meetId,
