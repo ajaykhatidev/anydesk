@@ -1,4 +1,4 @@
-name: Build Desktop Agents (Windows & Mac)
+name: Build Windows Agent
 
 on:
   push:
@@ -86,61 +86,38 @@ jobs:
             windows-agent/release/AnyDesk-Windows-Agent-Portable.exe
             windows-agent/release/AnyDesk-Windows-Agent-Setup.exe
 
-  build-mac:
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install and build @anydesk/shared
-        run: |
-          npm --prefix shared ci
-          npm --prefix shared run build
-
-      - name: Install and test mac-agent
-        run: |
-          npm --prefix windows-agent ci
-          npm --prefix windows-agent test
-
-      - name: Build macOS DMG packages
+      - name: Publish Windows executables to latest release
+        shell: pwsh
         env:
-          VITE_SIGNALING_URL: https://anydesk-ymyo.onrender.com
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm --prefix windows-agent run pack:mac
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "agents-latest"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
 
-      - name: Upload Mac artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: mac-agent-dmg
-          path: |
-            windows-agent/release/AnyDesk-Mac-Agent-arm64.dmg
-            windows-agent/release/AnyDesk-Mac-Agent-x64.dmg
+          if (-not $exists) {
+            $prevTag = $null
+            $prevOut = gh release view --json tagName -q .tagName 2>$null
+            if ($LASTEXITCODE -eq 0 -and $prevOut) {
+              $prevTag = $prevOut.Trim()
+            }
+            $prevDir = "$env:TEMP/prev_dmg"
+            New-Item -ItemType Directory -Path $prevDir -Force | Out-Null
+            if ($prevTag) {
+              gh release download $prevTag -p "*.dmg" -D $prevDir 2>$null
+            }
+            gh release create $tag --title "Desktop Agents (Latest)" --notes "Rolling latest release for Windows and Mac desktop agents." 2>$null
+            $dmgs = Get-ChildItem -Path $prevDir -Filter "*.dmg" -ErrorAction SilentlyContinue
+            foreach ($dmg in $dmgs) {
+              gh release upload $tag $dmg.FullName --clobber
+            }
+          }
 
-  publish-release:
-    needs: [build-windows, build-mac]
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      - name: Publish unified GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: agent-v0.1.${{ github.run_number }}
-          name: Desktop Agents v0.1.${{ github.run_number }}
-          make_latest: true
-          files: |
-            artifacts/AnyDesk-Windows-Agent-Portable.exe
-            artifacts/AnyDesk-Windows-Agent-Setup.exe
-            artifacts/AnyDesk-Mac-Agent-arm64.dmg
-            artifacts/AnyDesk-Mac-Agent-x64.dmg
+          gh release upload $tag `
+            "windows-agent/release/AnyDesk-Windows-Agent-Portable.exe" `
+            "windows-agent/release/AnyDesk-Windows-Agent-Setup.exe" `
+            --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed uploading Windows executables to release $tag" }
+          gh release edit $tag --latest
+          if ($LASTEXITCODE -ne 0) { throw "Failed marking release $tag as latest" }

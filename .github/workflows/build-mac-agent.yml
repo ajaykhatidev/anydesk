@@ -1,0 +1,75 @@
+name: Build Mac Agent
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'shared/**'
+      - 'windows-agent/**'
+      - '.github/workflows/build-mac-agent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install and build @anydesk/shared
+        run: |
+          npm --prefix shared ci
+          npm --prefix shared run build
+
+      - name: Install and test mac-agent
+        run: |
+          npm --prefix windows-agent ci
+          npm --prefix windows-agent test
+
+      - name: Build macOS DMG packages
+        env:
+          VITE_SIGNALING_URL: https://anydesk-ymyo.onrender.com
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm --prefix windows-agent run pack:mac
+
+      - name: Upload Mac artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-agent-dmg
+          path: |
+            windows-agent/release/AnyDesk-Mac-Agent-arm64.dmg
+            windows-agent/release/AnyDesk-Mac-Agent-x64.dmg
+
+      - name: Publish Mac DMGs to latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="agents-latest"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PREV_TAG=$(gh release view --json tagName -q .tagName || true)
+            PREV_DIR="$(mktemp -d)"
+            if [ -n "$PREV_TAG" ]; then
+              gh release download "$PREV_TAG" -p "*.exe" -D "$PREV_DIR" || true
+            fi
+            gh release create "$TAG" --title "Desktop Agents (Latest)" --notes "Rolling latest release for Windows and Mac desktop agents." || true
+            for f in "$PREV_DIR"/*.exe; do
+              [ -e "$f" ] && gh release upload "$TAG" "$f" --clobber
+            done
+          fi
+
+          gh release upload "$TAG" \
+            windows-agent/release/AnyDesk-Mac-Agent-arm64.dmg \
+            windows-agent/release/AnyDesk-Mac-Agent-x64.dmg \
+            --clobber
+          gh release edit "$TAG" --latest
