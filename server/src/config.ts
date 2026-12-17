@@ -14,6 +14,8 @@ export interface ServerConfig {
   iceServers: IceServerConfig[];
   meteredDomain?: string;
   meteredApiKey?: string;
+  cloudflareTurnKeyId?: string;
+  cloudflareTurnApiToken?: string;
 }
 
 export function loadConfig(): ServerConfig {
@@ -35,6 +37,8 @@ export function loadConfig(): ServerConfig {
 
   const meteredDomain = process.env.METERED_DOMAIN?.trim() || undefined;
   const meteredApiKey = process.env.METERED_API_KEY?.trim() || undefined;
+  const cloudflareTurnKeyId = process.env.CLOUDFLARE_TURN_KEY_ID?.trim() || undefined;
+  const cloudflareTurnApiToken = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim() || undefined;
 
   if (process.env.TURN_URL) {
     const turnUrls = process.env.TURN_URL.split(',')
@@ -49,5 +53,13 @@ export function loadConfig(): ServerConfig {
     }
   }
 
-  return { port, corsOrigins, iceServers, meteredDomain, meteredApiKey };
+  return {
+    port,
+    corsOrigins,
+    iceServers,
+    meteredDomain,
+    meteredApiKey,
+    cloudflareTurnKeyId,
+    cloudflareTurnApiToken,
+  };
 }

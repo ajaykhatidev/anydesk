@@ -108,3 +108,56 @@ test('Signaling server handles room join, ice-config, and remote control grant/r
     httpServer.close();
   }
 });
+
+test('Signaling server fetches and caches Cloudflare Realtime TURN credentials when configured', async () => {
+  const originalFetch = globalThis.fetch;
+  let upstreamCalls = 0;
+
+  const { httpServer, io } = createSignalingApp({
+    port: 0,
+    corsOrigins: '*',
+    cloudflareTurnKeyId: 'cf-key-123',
+    cloudflareTurnApiToken: 'cf-token-abc',
+  });
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+
+  const addr = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('https://rtc.live.cloudflare.com/v1/turn/keys/cf-key-123/')) {
+      upstreamCalls += 1;
+      assert.equal(init?.method, 'POST');
+      return new Response(
+        JSON.stringify({
+          iceServers: [
+            {
+              urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:443?transport=tcp'],
+              username: 'cf-u',
+              credential: 'cf-p',
+            },
+          ],
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const res1 = await fetch(`${baseUrl}/api/ice-config`);
+    assert.equal(res1.status, 200);
+    const json1 = (await res1.json()) as { iceServers: Array<{ urls: string | string[]; username?: string }> };
+    assert.ok(json1.iceServers.some((s) => s.username === 'cf-u'));
+
+    // Second request uses cache instead of calling Cloudflare again
+    const res2 = await fetch(`${baseUrl}/api/ice-config`);
+    assert.equal(res2.status, 200);
+    assert.equal(upstreamCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    io.close();
+    httpServer.close();
+  }
+});

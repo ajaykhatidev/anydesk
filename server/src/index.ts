@@ -42,32 +42,66 @@ export function createSignalingApp(customConfig?: Partial<ServerConfig>): Signal
   });
 
   let meteredCache: { expiresAt: number; servers: IceServerConfig[] } | null = null;
+  let cloudflareCache: { expiresAt: number; servers: IceServerConfig[] } | null = null;
 
   app.get('/api/ice-config', async (_req, res) => {
-    if (config.meteredDomain && config.meteredApiKey) {
-      const now = Date.now();
-      if (meteredCache && meteredCache.expiresAt > now) {
-        res.json({ iceServers: [...config.iceServers, ...meteredCache.servers] });
-        return;
-      }
-      try {
-        const domain = config.meteredDomain.replace(/^https?:\/\//, '').replace(/\/$/, '');
-        const url = `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(config.meteredApiKey)}`;
-        const upstream = await fetch(url);
-        if (upstream.ok) {
-          const dynamicServers = (await upstream.json()) as IceServerConfig[];
-          if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
-            meteredCache = { expiresAt: now + 5 * 60_000, servers: dynamicServers };
-            res.json({ iceServers: [...config.iceServers, ...dynamicServers] });
-            return;
+    const now = Date.now();
+    const collected: IceServerConfig[] = [...config.iceServers];
+
+    if (config.cloudflareTurnKeyId && config.cloudflareTurnApiToken) {
+      if (cloudflareCache && cloudflareCache.expiresAt > now) {
+        collected.push(...cloudflareCache.servers);
+      } else {
+        try {
+          const cfUrl = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(config.cloudflareTurnKeyId)}/credentials/generate-ice-servers`;
+          const upstream = await fetch(cfUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${config.cloudflareTurnApiToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ttl: 86400 }),
+          });
+          if (upstream.ok) {
+            const payload = (await upstream.json()) as { iceServers?: IceServerConfig | IceServerConfig[] };
+            const dynamicServers = Array.isArray(payload.iceServers)
+              ? payload.iceServers
+              : payload.iceServers
+                ? [payload.iceServers]
+                : [];
+            if (dynamicServers.length > 0) {
+              cloudflareCache = { expiresAt: now + 5 * 60_000, servers: dynamicServers };
+              collected.push(...dynamicServers);
+            }
           }
+        } catch {
+          // Fall back to remaining configured STUN/TURN servers
         }
-      } catch {
-        // Fall back to static STUN/TURN config
       }
     }
 
-    res.json({ iceServers: config.iceServers });
+    if (config.meteredDomain && config.meteredApiKey) {
+      if (meteredCache && meteredCache.expiresAt > now) {
+        collected.push(...meteredCache.servers);
+      } else {
+        try {
+          const domain = config.meteredDomain.replace(/^https?:\/\//, '').replace(/\/$/, '');
+          const url = `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(config.meteredApiKey)}`;
+          const upstream = await fetch(url);
+          if (upstream.ok) {
+            const dynamicServers = (await upstream.json()) as IceServerConfig[];
+            if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
+              meteredCache = { expiresAt: now + 5 * 60_000, servers: dynamicServers };
+              collected.push(...dynamicServers);
+            }
+          }
+        } catch {
+          // Fall back to static STUN/TURN config
+        }
+      }
+    }
+
+    res.json({ iceServers: collected });
   });
 
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
