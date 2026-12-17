@@ -129,6 +129,7 @@ test('FocusModeManager enables overlay + input blocker and restores cleanly on f
       },
       disable: () => trace.push('input:unlock'),
     },
+    createNoopVirtualDisplayController(),
   );
 
   assert.equal(focus.isAvailable, true);
@@ -154,6 +155,7 @@ test('FocusModeManager enables overlay + input blocker and restores cleanly on f
       enable: () => false,
       disable: () => rollbackTrace.push('input:unlock'),
     },
+    createNoopVirtualDisplayController(),
   );
   const res = failingFocus.setEnabled(true);
   assert.equal(res.ok, false);

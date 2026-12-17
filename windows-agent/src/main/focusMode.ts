@@ -27,7 +27,11 @@ export interface InputBlocker {
 
 const FOCUS_OVERLAY_MESSAGE = 'Boss is working, do not touch me';
 
+let cachedWin32OverlayController: OverlayController | null = null;
+let cachedWindowsInputBlocker: InputBlocker | null = null;
+
 function createWin32OverlayController(): OverlayController {
+  if (cachedWin32OverlayController) return cachedWin32OverlayController;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { screen } = require('electron') as typeof import('electron');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -383,7 +387,8 @@ function createWin32OverlayController(): OverlayController {
     }
   };
 
-  return { showAll, hideAll, raiseAll };
+  cachedWin32OverlayController = { showAll, hideAll, raiseAll };
+  return cachedWin32OverlayController;
 }
 
 function createElectronOverlayController(): OverlayController {
@@ -453,6 +458,7 @@ function createPlatformOverlayController(): OverlayController {
 }
 
 function createWindowsInputBlocker(): InputBlocker {
+  if (cachedWindowsInputBlocker) return cachedWindowsInputBlocker;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const koffi = require('koffi');
   const user32 = koffi.load('user32.dll');
@@ -580,7 +586,8 @@ function createWindowsInputBlocker(): InputBlocker {
     return true;
   };
 
-  return { isSupported: true, enable, disable };
+  cachedWindowsInputBlocker = { isSupported: true, enable, disable };
+  return cachedWindowsInputBlocker;
 }
 
 function createMacInputBlocker(): InputBlocker {
@@ -721,7 +728,8 @@ function createMacInputBlocker(): InputBlocker {
     return true;
   };
 
-  return { isSupported: true, enable, disable };
+  cachedWindowsInputBlocker = { isSupported: true, enable, disable };
+  return cachedWindowsInputBlocker;
 }
 
 function createPlatformInputBlocker(): InputBlocker {

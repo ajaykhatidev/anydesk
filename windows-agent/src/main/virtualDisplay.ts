@@ -53,9 +53,14 @@ export function createNoopVirtualDisplayController(): VirtualDisplayController {
   };
 }
 
+let cachedWin32VirtualDisplayController: VirtualDisplayController | null = null;
+
 export function createWin32VirtualDisplayController(): VirtualDisplayController {
   if (process.platform !== 'win32') {
     return createNoopVirtualDisplayController();
+  }
+  if (cachedWin32VirtualDisplayController) {
+    return cachedWin32VirtualDisplayController;
   }
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -401,7 +406,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     }
   };
 
-  return {
+  cachedWin32VirtualDisplayController = {
     isAvailable,
     activate,
     restore,
@@ -410,4 +415,5 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     moveUserWindowsToPrimary,
     restoreMovedWindows,
   };
+  return cachedWin32VirtualDisplayController;
 }
