@@ -147,14 +147,23 @@ async function applyFocusModeToggle(enabled: boolean): Promise<{
 
   if (enabled && res.ok && focusMode.isVirtualDisplayActive) {
     await switchCaptureToPrimaryDisplay(previousPrimaryId);
+    focusMode.refreshPhysicalOverlays();
   } else if (!enabled && wasVirtual) {
     await switchCaptureToPrimaryDisplay(previousPrimaryId);
+  }
+
+  const diag = focusMode.getVirtualDisplayDiagnostics();
+  let vddError = diag.lastError ?? undefined;
+  if (enabled && res.ok && !focusMode.isVirtualDisplayActive && !vddError) {
+    vddError = diag.available
+      ? 'Virtual Display activation fell back to overlay.'
+      : `Virtual Display Driver not detected (${diag.devices.map((d) => d.desc || d.name).join(', ') || 'none'})`;
   }
 
   return {
     ...res,
     mode: enabled ? (focusMode.isVirtualDisplayActive ? 'virtual' : 'overlay') : undefined,
-    vddError: focusMode.getVirtualDisplayDiagnostics().lastError ?? undefined,
+    vddError,
   };
 }
 

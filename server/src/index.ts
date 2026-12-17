@@ -290,7 +290,15 @@ export function createSignalingApp(customConfig?: Partial<ServerConfig>): Signal
 
     socket.on(
       'display-blackout-result',
-      (payload: { meetId: string; controllerId: string; enabled: boolean; ok: boolean; error?: string }) => {
+      (payload: {
+        meetId: string;
+        controllerId: string;
+        enabled: boolean;
+        ok: boolean;
+        error?: string;
+        mode?: 'virtual' | 'overlay';
+        vddError?: string;
+      }) => {
         if (
           !payload?.meetId ||
           !payload.controllerId ||
@@ -305,6 +313,8 @@ export function createSignalingApp(customConfig?: Partial<ServerConfig>): Signal
           enabled: payload.enabled,
           ok: payload.ok,
           error: payload.error,
+          mode: payload.mode,
+          vddError: payload.vddError,
         });
       },
     );

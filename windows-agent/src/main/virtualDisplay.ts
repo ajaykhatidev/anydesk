@@ -5,6 +5,8 @@ export interface VirtualDisplaySession {
   virtualHeight: number;
   physicalMovedX: number;
   physicalMovedY: number;
+  physicalWidth: number;
+  physicalHeight: number;
 }
 
 export interface VirtualDisplayDiagnostics {
@@ -321,7 +323,8 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
       );
 
     if (!virtualDev) {
-      lastError = 'No Virtual Display adapter found in EnumDisplayDevicesW.';
+      const names = devices.map((d) => `${d.deviceName}:${d.deviceString || d.deviceId}`).join('; ');
+      lastError = `No Virtual Display adapter found (${names || 'none'}).`;
       return null;
     }
     if (!physicalDev) {
@@ -366,6 +369,16 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
         lastError = `Failed attaching detached virtual display (stage=${stageAttach}, commit=${commitAttach}).`;
         restore();
         return null;
+      }
+
+      // Let DWM finish attaching the indirect display before promoting it to Primary
+      const waitArr = new Int32Array(new SharedArrayBuffer(4));
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const refreshed = listDisplayDevices().find((d) => d.deviceName === virtualDev.deviceName);
+        if (refreshed && (refreshed.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) !== 0) {
+          break;
+        }
+        Atomics.wait(waitArr, 0, 0, 40);
       }
     }
 
@@ -431,6 +444,8 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
       virtualHeight: virtH,
       physicalMovedX: virtW,
       physicalMovedY: 0,
+      physicalWidth: physW,
+      physicalHeight: physH,
     };
     return activeSession;
   };

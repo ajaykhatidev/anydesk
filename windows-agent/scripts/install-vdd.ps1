@@ -85,6 +85,14 @@ try {
       Write-Host "Installing MttVDD via nefconw..."
       & $nefcon install $inf 'Root\MttVDD'
       Start-Sleep -Seconds 4
+      $existingAfter = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+        $_.InstanceId -like 'ROOT\MTTVDD*' -or ($_.HardwareID -contains 'Root\MttVDD')
+      }
+      if (-not $existingAfter) {
+        Write-Host "nefconw check did not find device yet; ensuring driver staged with pnputil..."
+        pnputil /add-driver $inf /install | Out-Null
+        Start-Sleep -Seconds 2
+      }
     } finally {
       Pop-Location
     }

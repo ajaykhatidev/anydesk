@@ -11,6 +11,7 @@ export interface OverlayShowOptions {
   excludePrimaryOrigin?: boolean;
   skipCaptureExclusion?: boolean;
   hideCursor?: boolean;
+  explicitPhysicalRects?: Array<{ x: number; y: number; width: number; height: number }>;
 }
 
 export interface OverlayController {
@@ -308,11 +309,21 @@ function createWin32OverlayController(): OverlayController {
     const exStyle = (WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE) >>> 0;
     const style = WS_POPUP >>> 0;
 
-    for (const display of screen.getAllDisplays()) {
-      if (options?.excludePrimaryOrigin && display.bounds.x === 0 && display.bounds.y === 0) {
-        continue;
+    const targetRects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    if (options?.explicitPhysicalRects && options.explicitPhysicalRects.length > 0) {
+      for (const rect of options.explicitPhysicalRects) {
+        targetRects.push(rect);
       }
-      const phys = screen.dipToScreenRect(null, display.bounds);
+    } else {
+      for (const display of screen.getAllDisplays()) {
+        if (options?.excludePrimaryOrigin && display.bounds.x === 0 && display.bounds.y === 0) {
+          continue;
+        }
+        targetRects.push(screen.dipToScreenRect(null, display.bounds));
+      }
+    }
+
+    for (const phys of targetRects) {
       const hwnd = CreateWindowExW(
         exStyle,
         CLASS_NAME,
@@ -354,37 +365,35 @@ function createWin32OverlayController(): OverlayController {
       hideSystemCursors();
     }
 
-    if (!options?.skipCaptureExclusion) {
-      winEventCb = koffi.register(
-        (_hook: unknown, event: number, _hwnd: unknown, idObject: number) => {
-          if (event === EVENT_OBJECT_SHOW && idObject !== OBJID_WINDOW) {
-            return;
-          }
-          raiseAll();
-        },
-        koffi.pointer(WinEventProcProto),
-      );
-      winEventHookFg = SetWinEventHook(
-        EVENT_SYSTEM_FOREGROUND,
-        EVENT_SYSTEM_FOREGROUND,
-        null,
-        winEventCb,
-        0,
-        0,
-        WINEVENT_SKIPOWNPROCESS,
-      );
-      winEventHookObj = SetWinEventHook(
-        EVENT_OBJECT_SHOW,
-        EVENT_OBJECT_SHOW,
-        null,
-        winEventCb,
-        0,
-        0,
-        WINEVENT_SKIPOWNPROCESS,
-      );
+    winEventCb = koffi.register(
+      (_hook: unknown, event: number, _hwnd: unknown, idObject: number) => {
+        if (event === EVENT_OBJECT_SHOW && idObject !== OBJID_WINDOW) {
+          return;
+        }
+        raiseAll();
+      },
+      koffi.pointer(WinEventProcProto),
+    );
+    winEventHookFg = SetWinEventHook(
+      EVENT_SYSTEM_FOREGROUND,
+      EVENT_SYSTEM_FOREGROUND,
+      null,
+      winEventCb,
+      0,
+      0,
+      WINEVENT_SKIPOWNPROCESS,
+    );
+    winEventHookObj = SetWinEventHook(
+      EVENT_OBJECT_SHOW,
+      EVENT_OBJECT_SHOW,
+      null,
+      winEventCb,
+      0,
+      0,
+      WINEVENT_SKIPOWNPROCESS,
+    );
 
-      keepTopTimer = setInterval(raiseAll, 400);
-    }
+    keepTopTimer = setInterval(raiseAll, 400);
   };
 
   cachedWin32OverlayController = { showAll, hideAll, raiseAll };
@@ -804,6 +813,14 @@ export class FocusModeManager {
           excludePrimaryOrigin: true,
           skipCaptureExclusion: true,
           hideCursor: false,
+          explicitPhysicalRects: [
+            {
+              x: session.physicalMovedX,
+              y: session.physicalMovedY,
+              width: session.physicalWidth,
+              height: session.physicalHeight,
+            },
+          ],
         });
         this.virtualDisplay.moveUserWindowsToPrimary(session.virtualWidth, session.virtualHeight, process.pid);
         this.virtualDisplay.clipCursorToPrimary(session.virtualWidth, session.virtualHeight);
@@ -853,8 +870,17 @@ export class FocusModeManager {
   }
 
   raiseOverlays(): void {
-    if (this.enabled && !this.virtualSession) {
+    if (this.enabled) {
       this.overlay.raiseAll?.();
     }
+  }
+
+  refreshPhysicalOverlays(): void {
+    if (!this.enabled || !this.virtualSession) return;
+    this.overlay.showAll({
+      excludePrimaryOrigin: true,
+      skipCaptureExclusion: true,
+      hideCursor: false,
+    });
   }
 }

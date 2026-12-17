@@ -393,6 +393,8 @@ export const App: React.FC = () => {
           enabled: payload.enabled,
           ok: result.ok,
           error: result.error,
+          mode: result.mode,
+          vddError: result.vddError,
         });
       },
     );

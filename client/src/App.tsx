@@ -278,18 +278,35 @@ export const App: React.FC = () => {
       updateSlot(slotId, (s) => ({ ...s, displayBlackout: false }));
     });
 
-    socket.on('display-blackout-result', (payload: { enabled: boolean; ok: boolean; error?: string }) => {
-      if (!payload.ok) {
-        setStatusMsg(payload.error ?? 'Could not change the host display.');
-        return;
-      }
-      updateSlot(slotId, (s) => ({ ...s, displayBlackout: payload.enabled }));
-      setStatusMsg(
-        payload.enabled
-          ? `Focus Mode ON on ${cleanMeetId} — host screen blacked out & local input locked.`
-          : `Focus Mode OFF on ${cleanMeetId}.`,
-      );
-    });
+    socket.on(
+      'display-blackout-result',
+      (payload: {
+        enabled: boolean;
+        ok: boolean;
+        error?: string;
+        mode?: 'virtual' | 'overlay';
+        vddError?: string;
+      }) => {
+        if (!payload.ok) {
+          setStatusMsg(payload.error ?? 'Could not change the host display.');
+          return;
+        }
+        updateSlot(slotId, (s) => ({ ...s, displayBlackout: payload.enabled }));
+        if (!payload.enabled) {
+          setStatusMsg(`Focus Mode OFF on ${cleanMeetId}.`);
+          return;
+        }
+        if (payload.mode === 'virtual') {
+          setStatusMsg(`Focus Mode ON on ${cleanMeetId} (Virtual Display — full isolation).`);
+        } else if (payload.mode === 'overlay') {
+          setStatusMsg(
+            `Focus Mode ON on ${cleanMeetId} (Overlay fallback${payload.vddError ? `: ${payload.vddError}` : ''}).`,
+          );
+        } else {
+          setStatusMsg(`Focus Mode ON on ${cleanMeetId} — host screen blacked out & local input locked.`);
+        }
+      },
+    );
 
     socket.on('connect_error', (err) => {
       const msg = `Signaling connection error: ${err.message}`;

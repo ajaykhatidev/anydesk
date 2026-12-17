@@ -197,6 +197,8 @@ test('FocusModeManager uses Virtual Display mode when available and restores top
           virtualHeight: 1080,
           physicalMovedX: 1920,
           physicalMovedY: 0,
+          physicalWidth: 1920,
+          physicalHeight: 1080,
         };
       },
       restore: () => {
