@@ -344,7 +344,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           </span>
           <span style={{ fontSize: 12, color: '#9ca3af' }}>
             WebRTC: {connectionState} · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'} · TURN:{' '}
-            {hasTurnConfigured ? 'Ready' : 'Off'}
+            {hasTurnConfigured ? 'Configured' : 'Off'}
           </span>
         </div>
 
@@ -657,9 +657,9 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
               WebRTC P2P Connection Failed
             </div>
             <p style={{ margin: 0, maxWidth: 480, fontSize: 13, color: '#cbd5e1', lineHeight: 1.5 }}>
-              Direct peer-to-peer connection was blocked by NAT/firewall between these two networks.
-              Configure a TURN relay (TURN_URL / TURN_USERNAME / TURN_CREDENTIAL or METERED_DOMAIN / METERED_API_KEY)
-              in your server environment variables, then reconnect.
+              {hasTurnConfigured
+                ? 'A TURN server was provided, but the relay connection could not be established. Check that its credentials are valid and that its UDP/TCP ports are reachable from both networks.'
+                : 'Direct peer-to-peer connection was blocked by NAT/firewall, and no TURN relay is configured. Set TURN_URL with TURN_USERNAME and TURN_CREDENTIAL, or configure METERED_DOMAIN and METERED_API_KEY on the signaling server, then reconnect.'}
             </p>
           </div>
         )}

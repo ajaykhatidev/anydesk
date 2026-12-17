@@ -47,21 +47,6 @@ export function loadConfig(): ServerConfig {
         credential: process.env.TURN_CREDENTIAL || undefined,
       });
     }
-  } else if (!meteredDomain || !meteredApiKey) {
-    // Temporary testing fallback — move to Render env vars and rotate credential after testing
-    const fallbackTurns = [
-      'turn:global.relay.metered.ca:80',
-      'turn:global.relay.metered.ca:80?transport=tcp',
-      'turn:global.relay.metered.ca:443',
-      'turns:global.relay.metered.ca:443?transport=tcp',
-    ];
-    for (const url of fallbackTurns) {
-      iceServers.push({
-        urls: url,
-        username: '978bb80d09626dec9b9f97cb',
-        credential: 'ec0kuZn6Md5RHLPs',
-      });
-    }
   }
 
   return { port, corsOrigins, iceServers, meteredDomain, meteredApiKey };
