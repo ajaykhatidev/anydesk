@@ -56,6 +56,16 @@ export function isVirtualDisplayAdapter(deviceString: string, deviceId: string):
   );
 }
 
+export function isVirtualAdapterPath(adapterPath: string): boolean {
+  const lower = adapterPath.toLowerCase();
+  return (
+    lower.includes('mttvdd') ||
+    lower.includes('root#display') ||
+    lower.includes('iddsample') ||
+    lower.includes('sudovda')
+  );
+}
+
 export function createNoopVirtualDisplayController(): VirtualDisplayController {
   return {
     isAvailable: () => false,
@@ -100,6 +110,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
 
   const QDC_ALL_PATHS = 0x00000001;
   const QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+  const SDC_TOPOLOGY_INTERNAL = 0x00000001;
   const SDC_TOPOLOGY_EXTEND = 0x00000004;
   const SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
   const SDC_APPLY = 0x00000080;
@@ -108,9 +119,11 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   const DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
   const DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xffffffff;
   const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+  const DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME = 4;
   const PATH_INFO_BYTES = 72;
   const MODE_INFO_BYTES = 64;
   const SOURCE_DEVICE_NAME_BYTES = 84;
+  const ADAPTER_DEVICE_NAME_BYTES = 276;
 
   const DEVMODE_BYTES = 220;
   const DISPLAY_DEVICE_BYTES = 840;
@@ -277,6 +290,47 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     return readUtf16Z(req, 20, 32);
   };
 
+  const getAdapterDevicePath = (adapterIdBuf: Buffer): string => {
+    const req = Buffer.alloc(ADAPTER_DEVICE_NAME_BYTES);
+    req.writeInt32LE(DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, 0);
+    req.writeUInt32LE(ADAPTER_DEVICE_NAME_BYTES, 4);
+    adapterIdBuf.copy(req, 8, 0, 8);
+    req.writeUInt32LE(0, 16);
+    if (DisplayConfigGetDeviceInfo(req) !== 0) return '';
+    return readUtf16Z(req, 20, 128).toLowerCase();
+  };
+
+  const queryCcdPaths = (flags: number): { pathCount: number; pathBuf: Buffer } | { err: string } => {
+    const pCount = [0];
+    const mCount = [0];
+    const sizeRes = GetDisplayConfigBufferSizes(flags, pCount, mCount);
+    if (sizeRes !== 0 || pCount[0] === 0) {
+      return { err: `qdcSize=${sizeRes}` };
+    }
+    const pathBuf = Buffer.alloc(pCount[0] * PATH_INFO_BYTES);
+    const modeBuf = Buffer.alloc(Math.max(1, mCount[0]) * MODE_INFO_BYTES);
+    const qRes = QueryDisplayConfig(flags, pCount, pathBuf, mCount, modeBuf, null);
+    if (qRes !== 0) {
+      return { err: `qdc=${qRes}` };
+    }
+    return { pathCount: pCount[0], pathBuf };
+  };
+
+  const applyCleanPathList = (paths: Buffer[], saveToDatabase: boolean): number => {
+    const combined = Buffer.concat(paths);
+    for (let i = 0; i < paths.length; i += 1) {
+      const off = i * PATH_INFO_BYTES;
+      combined.writeUInt32LE(DISPLAYCONFIG_PATH_MODE_IDX_INVALID >>> 0, off + 12);
+      combined.writeUInt32LE(DISPLAYCONFIG_PATH_MODE_IDX_INVALID >>> 0, off + 32);
+    }
+    const flags =
+      SDC_APPLY |
+      SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+      SDC_ALLOW_CHANGES |
+      (saveToDatabase ? SDC_SAVE_TO_DATABASE : 0);
+    return SetDisplayConfig(paths.length, combined, 0, null, flags >>> 0);
+  };
+
   const attachVirtualViaCcd = (virtualDeviceName: string, physicalDeviceName: string): { ok: boolean; detail?: string } => {
     // Try simple Windows Extend topology first
     const extendRes = SetDisplayConfig(0, null, 0, null, (SDC_APPLY | SDC_TOPOLOGY_EXTEND) >>> 0);
@@ -289,78 +343,91 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
       if (attachedNow) return { ok: true };
     }
 
-    // Fallback: Query all paths (including inactive) and explicitly activate the virtual display path
-    const pCount = [0];
-    const mCount = [0];
-    const sizeRes = GetDisplayConfigBufferSizes(QDC_ALL_PATHS, pCount, mCount);
-    if (sizeRes !== 0 || pCount[0] === 0) {
-      return { ok: false, detail: `extend=${extendRes}, qdcSize=${sizeRes}` };
+    const activeQuery = queryCcdPaths(QDC_ONLY_ACTIVE_PATHS);
+    if ('err' in activeQuery) {
+      return { ok: false, detail: `extend=${extendRes}, active(${activeQuery.err})` };
     }
 
-    const pathBuf = Buffer.alloc(pCount[0] * PATH_INFO_BYTES);
-    const modeBuf = Buffer.alloc(Math.max(1, mCount[0]) * MODE_INFO_BYTES);
-    const qRes = QueryDisplayConfig(QDC_ALL_PATHS, pCount, pathBuf, mCount, modeBuf, null);
-    if (qRes !== 0) {
-      return { ok: false, detail: `extend=${extendRes}, qdc=${qRes}` };
-    }
-
+    const activePaths: Buffer[] = [];
+    const physicalAdapterKeys = new Set<string>();
+    const activeTargetKeys = new Set<string>();
     const usedSourcesOnAdapter = new Map<string, Set<number>>();
-    for (let i = 0; i < pCount[0]; i += 1) {
-      const off = i * PATH_INFO_BYTES;
-      const flags = pathBuf.readUInt32LE(off + 68);
-      if ((flags & DISPLAYCONFIG_PATH_ACTIVE) !== 0) {
-        const key = pathBuf.subarray(off, off + 8).toString('hex');
-        const set = usedSourcesOnAdapter.get(key) ?? new Set<number>();
-        set.add(pathBuf.readUInt32LE(off + 8));
-        usedSourcesOnAdapter.set(key, set);
-      }
+
+    for (let i = 0; i < activeQuery.pathCount; i += 1) {
+      const slice = Buffer.from(activeQuery.pathBuf.subarray(i * PATH_INFO_BYTES, (i + 1) * PATH_INFO_BYTES));
+      activePaths.push(slice);
+      const srcAdapterKey = slice.subarray(0, 8).toString('hex');
+      const srcId = slice.readUInt32LE(8);
+      const set = usedSourcesOnAdapter.get(srcAdapterKey) ?? new Set<number>();
+      set.add(srcId);
+      usedSourcesOnAdapter.set(srcAdapterKey, set);
+
+      const tgtAdapterKey = slice.subarray(20, 28).toString('hex');
+      const tgtId = slice.readUInt32LE(28);
+      physicalAdapterKeys.add(srcAdapterKey);
+      physicalAdapterKeys.add(tgtAdapterKey);
+      activeTargetKeys.add(`${tgtAdapterKey}:${tgtId}`);
+    }
+
+    const allQuery = queryCcdPaths(QDC_ALL_PATHS);
+    if ('err' in allQuery) {
+      return { ok: false, detail: `extend=${extendRes}, ${allQuery.err}` };
     }
 
     let matchedIdx = -1;
-    let availableInactiveIdx = -1;
-    for (let i = 0; i < pCount[0]; i += 1) {
+    let availableNonPhysicalIdx = -1;
+    for (let i = 0; i < allQuery.pathCount; i += 1) {
       const off = i * PATH_INFO_BYTES;
-      const flags = pathBuf.readUInt32LE(off + 68);
-      const targetAvailable = pathBuf.readInt32LE(off + 60);
+      const flags = allQuery.pathBuf.readUInt32LE(off + 68);
+      const targetAvailable = allQuery.pathBuf.readInt32LE(off + 60);
       if ((flags & DISPLAYCONFIG_PATH_ACTIVE) !== 0 || targetAvailable === 0) continue;
 
-      const gdiName = getSourceGdiName(pathBuf.subarray(off, off + 8), pathBuf.readUInt32LE(off + 8));
-      if (gdiName === virtualDeviceName) {
+      const srcAdapterBuf = allQuery.pathBuf.subarray(off, off + 8);
+      const tgtAdapterBuf = allQuery.pathBuf.subarray(off + 20, off + 28);
+      const tgtAdapterKey = tgtAdapterBuf.toString('hex');
+      const tgtId = allQuery.pathBuf.readUInt32LE(off + 28);
+      if (activeTargetKeys.has(`${tgtAdapterKey}:${tgtId}`)) continue;
+
+      const adapterPath = getAdapterDevicePath(tgtAdapterBuf);
+      const gdiName = getSourceGdiName(srcAdapterBuf, allQuery.pathBuf.readUInt32LE(off + 8));
+      if (isVirtualAdapterPath(adapterPath) || gdiName === virtualDeviceName) {
         matchedIdx = i;
         break;
       }
-      if (gdiName !== physicalDeviceName && availableInactiveIdx < 0) {
-        availableInactiveIdx = i;
+      if (
+        !physicalAdapterKeys.has(tgtAdapterKey) &&
+        !adapterPath.startsWith('\\\\?\\pci#') &&
+        gdiName !== physicalDeviceName &&
+        availableNonPhysicalIdx < 0
+      ) {
+        availableNonPhysicalIdx = i;
       }
     }
 
-    const chosen = matchedIdx >= 0 ? matchedIdx : availableInactiveIdx;
+    const chosen = matchedIdx >= 0 ? matchedIdx : availableNonPhysicalIdx;
     if (chosen < 0) {
-      return { ok: false, detail: `extend=${extendRes}, no available inactive CCD path found` };
+      return { ok: false, detail: `extend=${extendRes}, no virtual CCD path found` };
     }
 
-    const off = chosen * PATH_INFO_BYTES;
-    const adapterKey = pathBuf.subarray(off, off + 8).toString('hex');
+    const chosenPath = Buffer.from(
+      allQuery.pathBuf.subarray(chosen * PATH_INFO_BYTES, (chosen + 1) * PATH_INFO_BYTES),
+    );
+    const adapterKey = chosenPath.subarray(0, 8).toString('hex');
     const usedIds = usedSourcesOnAdapter.get(adapterKey) ?? new Set<number>();
-    let sourceId = pathBuf.readUInt32LE(off + 8);
+    let sourceId = chosenPath.readUInt32LE(8);
     if (usedIds.has(sourceId)) {
       let candidateId = 0;
       while (usedIds.has(candidateId) && candidateId < 16) candidateId += 1;
       sourceId = candidateId;
-      pathBuf.writeUInt32LE(sourceId, off + 8);
+      chosenPath.writeUInt32LE(sourceId, 8);
     }
+    chosenPath.writeUInt32LE((chosenPath.readUInt32LE(68) | DISPLAYCONFIG_PATH_ACTIVE) >>> 0, 68);
 
-    pathBuf.writeUInt32LE((pathBuf.readUInt32LE(off + 68) | DISPLAYCONFIG_PATH_ACTIVE) >>> 0, off + 68);
-    pathBuf.writeUInt32LE(DISPLAYCONFIG_PATH_MODE_IDX_INVALID >>> 0, off + 12);
-    pathBuf.writeUInt32LE(DISPLAYCONFIG_PATH_MODE_IDX_INVALID >>> 0, off + 32);
-
-    const setRes = SetDisplayConfig(
-      pCount[0],
-      pathBuf,
-      mCount[0],
-      modeBuf,
-      (SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) >>> 0,
-    );
+    const combined = [...activePaths, chosenPath];
+    let setRes = applyCleanPathList(combined, true);
+    if (setRes !== 0) {
+      setRes = applyCleanPathList(combined, false);
+    }
     if (setRes !== 0) {
       return { ok: false, detail: `extend=${extendRes}, setCcd=${setRes}` };
     }
@@ -368,35 +435,31 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   };
 
   const detachVirtualViaCcd = (virtualDeviceName: string): boolean => {
-    const pCount = [0];
-    const mCount = [0];
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, pCount, mCount) !== 0 || pCount[0] === 0) {
-      return false;
+    const activeQuery = queryCcdPaths(QDC_ONLY_ACTIVE_PATHS);
+    if ('err' in activeQuery) {
+      return SetDisplayConfig(0, null, 0, null, (SDC_APPLY | SDC_TOPOLOGY_INTERNAL) >>> 0) === 0;
     }
-    const pathBuf = Buffer.alloc(pCount[0] * PATH_INFO_BYTES);
-    const modeBuf = Buffer.alloc(Math.max(1, mCount[0]) * MODE_INFO_BYTES);
-    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, pCount, pathBuf, mCount, modeBuf, null) !== 0) {
-      return false;
-    }
-    let changed = false;
-    for (let i = 0; i < pCount[0]; i += 1) {
-      const off = i * PATH_INFO_BYTES;
-      const gdiName = getSourceGdiName(pathBuf.subarray(off, off + 8), pathBuf.readUInt32LE(off + 8));
-      if (gdiName === virtualDeviceName) {
-        pathBuf.writeUInt32LE((pathBuf.readUInt32LE(off + 68) & ~DISPLAYCONFIG_PATH_ACTIVE) >>> 0, off + 68);
-        changed = true;
+
+    const keptPaths: Buffer[] = [];
+    let droppedVirtual = false;
+    for (let i = 0; i < activeQuery.pathCount; i += 1) {
+      const slice = Buffer.from(activeQuery.pathBuf.subarray(i * PATH_INFO_BYTES, (i + 1) * PATH_INFO_BYTES));
+      const srcAdapterBuf = slice.subarray(0, 8);
+      const tgtAdapterBuf = slice.subarray(20, 28);
+      const gdiName = getSourceGdiName(srcAdapterBuf, slice.readUInt32LE(8));
+      const adapterPath = getAdapterDevicePath(tgtAdapterBuf);
+      if (gdiName === virtualDeviceName || isVirtualAdapterPath(adapterPath)) {
+        droppedVirtual = true;
+        continue;
       }
+      keptPaths.push(slice);
     }
-    if (!changed) return false;
-    return (
-      SetDisplayConfig(
-        pCount[0],
-        pathBuf,
-        mCount[0],
-        modeBuf,
-        (SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE) >>> 0,
-      ) === 0
-    );
+
+    if (!droppedVirtual) return true;
+    if (keptPaths.length > 0 && applyCleanPathList(keptPaths, false) === 0) {
+      return true;
+    }
+    return SetDisplayConfig(0, null, 0, null, (SDC_APPLY | SDC_TOPOLOGY_INTERNAL) >>> 0) === 0;
   };
 
   const restore = (): boolean => {
@@ -436,9 +499,15 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
         physicalDev.deviceName,
         physMode,
         null,
-        (CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET) >>> 0,
+        (CDS_SET_PRIMARY | CDS_UPDATEREGISTRY) >>> 0,
         null,
       );
+    }
+
+    // Prefer CCD path removal / internal topology over dmPelsWidth=0 so registry display modes stay intact
+    if (detachVirtualViaCcd(virtualDev.deviceName)) {
+      activeSession = null;
+      return true;
     }
 
     const detachMode = Buffer.alloc(DEVMODE_BYTES);
@@ -457,9 +526,6 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     );
 
     const commitRes = ChangeDisplaySettingsExW(null, null, null, 0, null);
-    if (commitRes !== DISP_CHANGE_SUCCESSFUL) {
-      detachVirtualViaCcd(virtualDev.deviceName);
-    }
     activeSession = null;
     return commitRes === DISP_CHANGE_SUCCESSFUL;
   };

@@ -7,7 +7,7 @@ import { mapBrowserCodeToMacVK, kCGEventFlagMaskCommand } from '../src/main/inpu
 import { MacInputDriver, mapNormalizedToMacPoint, REMOTE_INPUT_USER_DATA } from '../src/main/input/MacInputDriver.js';
 import { mapNormalizedToVirtualDesktop, REMOTE_INPUT_EXTRA_INFO, WindowsInputDriver } from '../src/main/input/WindowsInputDriver.js';
 import { FocusModeManager } from '../src/main/focusMode.js';
-import { createNoopVirtualDisplayController, isVirtualDisplayAdapter } from '../src/main/virtualDisplay.js';
+import { createNoopVirtualDisplayController, isVirtualAdapterPath, isVirtualDisplayAdapter } from '../src/main/virtualDisplay.js';
 
 test('ControlGuard blocks input until consent is granted and matches controllerId', async () => {
   const actions: string[] = [];
@@ -259,4 +259,10 @@ test('classifyIceStats distinguishes direct P2P vs TURN relay candidate pairs', 
     ]),
     'relay',
   );
+});
+
+test('isVirtualAdapterPath detects virtual CCD adapter paths without false positives', () => {
+  assert.equal(isVirtualAdapterPath('\\\\?\\ROOT#DISPLAY#0000#{1ca05180-a699-450a-9a0c-de4fbe3ddd89}'), true);
+  assert.equal(isVirtualAdapterPath('\\\\?\\ROOT#MTTVDD#0000#{1ca05180-a699-450a-9a0c-de4fbe3ddd89}'), true);
+  assert.equal(isVirtualAdapterPath('\\\\?\\PCI#VEN_8086&DEV_9B41&SUBSYS_09EC1028&REV_02#3&11583659&0&10'), false);
 });
