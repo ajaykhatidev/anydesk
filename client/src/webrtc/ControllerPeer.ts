@@ -28,10 +28,15 @@ export interface ControllerPeerCallbacks {
   onTransportRouteChange?: (route: TransportRoute) => void;
 }
 
-const MOUSE_MOVE_INTERVAL_MS = 16; // ~60Hz
+const MOUSE_MOVE_INTERVAL_MS = 8; // ~125Hz low-latency cursor & scroll batching
+const RELAY_ICE_DELAY_MS = 450;
 const MAX_UNRELIABLE_BUFFER_BYTES = 16 * 1024;
 const FILE_HIGH_WATER_BYTES = 512 * 1024;
 const FILE_LOW_WATER_BYTES = 128 * 1024;
+
+function isRelayIceCandidate(candidateStr?: string | null, type?: string | null): boolean {
+  return type === 'relay' || Boolean(candidateStr && candidateStr.includes(' typ relay'));
+}
 
 export class ControllerPeer {
   private readonly pc: RTCPeerConnection;
@@ -43,6 +48,9 @@ export class ControllerPeer {
     { resolve: (res: FileSendResult) => void; reject: (err: Error) => void }
   >();
   private pendingCandidates: IceCandidateData[] = [];
+  private readonly pendingTimers = new Set<number>();
+  private destroyed = false;
+  private lastReportedRoute: TransportRoute = 'unknown';
   private lastMoveSentAt = 0;
   private queuedMove: { x: number; y: number } | null = null;
   private moveTimer: number | null = null;
@@ -70,12 +78,25 @@ export class ControllerPeer {
     };
 
     this.pc.onicecandidate = (event) => {
-      if (event.candidate) {
+      if (!event.candidate) return;
+      const json = event.candidate.toJSON();
+      const emitCandidate = () => {
         this.socket.emit('webrtc-ice', {
           meetId: this.meetId,
           targetId: this.agentSocketId,
-          candidate: event.candidate.toJSON(),
+          candidate: json,
         });
+      };
+
+      // Give host/srflx direct P2P candidates a head start before advertising TURN relay
+      if (isRelayIceCandidate(event.candidate.candidate, event.candidate.type)) {
+        this.scheduleDeferred(RELAY_ICE_DELAY_MS, () => {
+          if (this.lastReportedRoute !== 'direct') {
+            emitCandidate();
+          }
+        });
+      } else {
+        emitCandidate();
       }
     };
 
@@ -83,13 +104,11 @@ export class ControllerPeer {
       const state = this.pc.connectionState;
       this.callbacks.onConnectionStateChange(state);
       if (state === 'connected') {
-        void this.pc
-          .getStats()
-          .then((stats) => {
-            this.callbacks.onTransportRouteChange?.(classifyIceStats(stats.values()));
-          })
-          .catch(() => undefined);
+        this.refreshTransportRoute();
+        this.scheduleDeferred(1500, () => this.refreshTransportRoute());
+        this.scheduleDeferred(4000, () => this.refreshTransportRoute());
       } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+        this.lastReportedRoute = 'unknown';
         this.callbacks.onTransportRouteChange?.('unknown');
       }
     };
@@ -159,12 +178,46 @@ export class ControllerPeer {
     updateReady();
   }
 
+  private scheduleDeferred(delayMs: number, fn: () => void): void {
+    const timer = window.setTimeout(() => {
+      this.pendingTimers.delete(timer);
+      if (!this.destroyed) {
+        fn();
+      }
+    }, delayMs);
+    this.pendingTimers.add(timer);
+  }
+
+  private refreshTransportRoute(): void {
+    if (this.destroyed || this.pc.connectionState !== 'connected') return;
+    void this.pc
+      .getStats()
+      .then((stats) => {
+        if (this.destroyed) return;
+        const route = classifyIceStats(stats.values());
+        this.lastReportedRoute = route;
+        this.callbacks.onTransportRouteChange?.(route);
+      })
+      .catch(() => undefined);
+  }
+
+  private async enqueueIceCandidate(candidate: IceCandidateData): Promise<void> {
+    if (isRelayIceCandidate(candidate.candidate)) {
+      this.scheduleDeferred(RELAY_ICE_DELAY_MS, () => {
+        if (this.lastReportedRoute === 'direct') return;
+        void this.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => undefined);
+      });
+      return;
+    }
+    await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+  }
+
   async handleOffer(sdp: SessionDescriptionData): Promise<void> {
     await this.pc.setRemoteDescription(new RTCSessionDescription(sdp));
     while (this.pendingCandidates.length > 0) {
       const candidate = this.pendingCandidates.shift();
       if (candidate) {
-        await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+        await this.enqueueIceCandidate(candidate);
       }
     }
     const answer = await this.pc.createAnswer();
@@ -181,7 +234,7 @@ export class ControllerPeer {
       this.pendingCandidates.push(candidate);
       return;
     }
-    await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+    await this.enqueueIceCandidate(candidate);
   }
 
   sendInput(event: RemoteInputEvent): void {
@@ -228,8 +281,9 @@ export class ControllerPeer {
   }
 
   private flushWheel(deltaX: number, deltaY: number, now: number): void {
-    const channel = this.reliableChannel ?? this.unreliableChannel;
+    const channel = this.unreliableChannel ?? this.reliableChannel;
     if (!channel || channel.readyState !== 'open') return;
+    if (channel.bufferedAmount > MAX_UNRELIABLE_BUFFER_BYTES) return;
     if (deltaX === 0 && deltaY === 0) return;
     this.lastWheelSentAt = now;
     channel.send(JSON.stringify({ type: 'mouse_wheel', deltaX, deltaY } satisfies RemoteInputEvent));
@@ -346,6 +400,11 @@ export class ControllerPeer {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    for (const timer of this.pendingTimers) {
+      window.clearTimeout(timer);
+    }
+    this.pendingTimers.clear();
     if (this.moveTimer !== null) {
       window.clearTimeout(this.moveTimer);
       this.moveTimer = null;
