@@ -84,7 +84,13 @@ export const App: React.FC = () => {
     nativeInputActive: boolean;
     panicShortcut: string;
     displayPowerAvailable: boolean;
+    virtualDisplay: {
+      available: boolean;
+      lastError: string | null;
+      devices: Array<{ name: string; desc: string; attached: boolean; primary: boolean; isVirtual: boolean }>;
+    };
   } | null>(null);
+  const [installingVdd, setInstallingVdd] = useState(false);
   const [macPerms, setMacPerms] = useState<{ accessibility: boolean; screenRecording: string } | null>(null);
   const [macRestartNeeded, setMacRestartNeeded] = useState(false);
 
@@ -373,7 +379,9 @@ export const App: React.FC = () => {
         if (result.ok) {
           setStatusLog(
             payload.enabled
-              ? 'Focus Mode enabled by remote controller (display blacked out & local input locked).'
+              ? result.mode === 'virtual'
+                ? 'Focus Mode enabled (Virtual Display active — physical screen isolated).'
+                : `Focus Mode enabled (Overlay fallback${result.vddError ? `: ${result.vddError}` : ''}).`
               : 'Focus Mode disabled by remote controller.',
           );
         } else {
@@ -410,6 +418,14 @@ export const App: React.FC = () => {
             {platformInfo?.platform === 'darwin' ? 'Quartz CGEvent' : 'Win32 SendInput'}:{' '}
             {platformInfo?.nativeInputActive ? 'Active' : 'Dry-Run'} · Kill Switch:{' '}
             {platformInfo?.panicShortcut ?? 'Ctrl+Alt+Shift+X'}
+            {platformInfo?.platform === 'win32' && (
+              <>
+                {' · '}Virtual Display:{' '}
+                <strong style={{ color: platformInfo.virtualDisplay.available ? '#4ade80' : '#fbbf24' }}>
+                  {platformInfo.virtualDisplay.available ? 'Ready' : 'Not Installed'}
+                </strong>
+              </>
+            )}
           </p>
         </div>
         {online && (
@@ -434,6 +450,76 @@ export const App: React.FC = () => {
       <div style={{ padding: '10px 14px', borderRadius: 10, background: '#111827', border: '1px solid #1f2937', fontSize: 13 }}>
         {statusLog}
       </div>
+
+      {platformInfo?.platform === 'win32' && !platformInfo.virtualDisplay.available && (
+        <div
+          style={{
+            padding: '12px 14px',
+            borderRadius: 10,
+            background: '#422006',
+            border: '1px solid #f59e0b',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: 12, color: '#fef3c7', lineHeight: 1.5 }}>
+            <strong>Virtual Display Driver not installed:</strong> Focus Mode will fall back to black overlay (slower, Windows popups can still appear). Install via <strong>Setup.exe</strong> or click Install Driver below.
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              disabled={installingVdd}
+              onClick={() => {
+                setInstallingVdd(true);
+                setStatusLog('Installing Virtual Display Driver (approve Windows Admin prompt)...');
+                void window.agentApi
+                  .installVirtualDisplayDriver()
+                  .then((res) => {
+                    if (res.virtualDisplay) {
+                      setPlatformInfo((prev) => (prev ? { ...prev, virtualDisplay: res.virtualDisplay! } : prev));
+                    }
+                    setStatusLog(
+                      res.ok
+                        ? 'Virtual Display Driver installed and ready!'
+                        : res.error ?? 'Could not install Virtual Display Driver.',
+                    );
+                  })
+                  .finally(() => setInstallingVdd(false));
+              }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: 'none',
+                background: '#d97706',
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: installingVdd ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {installingVdd ? 'Installing...' : 'Install Virtual Driver'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void window.agentApi.getPlatformInfo().then(setPlatformInfo)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1px solid #78350f',
+                background: '#1f2937',
+                color: '#fef3c7',
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              Re-check
+            </button>
+          </div>
+        </div>
+      )}
 
       {platformInfo?.platform === 'darwin' && macPerms && (
         (!macPerms.accessibility || macPerms.screenRecording !== 'granted' || macRestartNeeded) && (

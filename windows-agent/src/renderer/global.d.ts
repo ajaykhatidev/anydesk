@@ -37,6 +37,20 @@ export interface AgentBridgeApi {
     nativeInputActive: boolean;
     panicShortcut: string;
     displayPowerAvailable: boolean;
+    virtualDisplay: {
+      available: boolean;
+      lastError: string | null;
+      devices: Array<{ name: string; desc: string; attached: boolean; primary: boolean; isVirtual: boolean }>;
+    };
+  }>;
+  installVirtualDisplayDriver: () => Promise<{
+    ok: boolean;
+    error?: string;
+    virtualDisplay?: {
+      available: boolean;
+      lastError: string | null;
+      devices: Array<{ name: string; desc: string; attached: boolean; primary: boolean; isVirtual: boolean }>;
+    };
   }>;
   getMacPermissions: () => Promise<{
     accessibility: boolean;
@@ -47,11 +61,11 @@ export interface AgentBridgeApi {
     screenRecording: string;
   }>;
   restartAgent: () => Promise<void>;
-  setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string }>;
+  setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string; mode?: 'virtual' | 'overlay'; vddError?: string }>;
   setDisplayBlackoutFromRemote: (
     enabled: boolean,
     controllerId: string,
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; mode?: 'virtual' | 'overlay'; vddError?: string }>;
   onHostRevoked: (
     cb: (payload: { revokedControllerId: string | null; reason: string }) => void,
   ) => () => void;

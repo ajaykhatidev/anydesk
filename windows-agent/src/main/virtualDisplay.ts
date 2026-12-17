@@ -7,8 +7,21 @@ export interface VirtualDisplaySession {
   physicalMovedY: number;
 }
 
+export interface VirtualDisplayDiagnostics {
+  available: boolean;
+  lastError: string | null;
+  devices: Array<{
+    name: string;
+    desc: string;
+    attached: boolean;
+    primary: boolean;
+    isVirtual: boolean;
+  }>;
+}
+
 export interface VirtualDisplayController {
   isAvailable(): boolean;
+  getDiagnostics(): VirtualDisplayDiagnostics;
   activate(preferredWidth: number, preferredHeight: number): VirtualDisplaySession | null;
   restore(): boolean;
   clipCursorToPrimary(width: number, height: number): void;
@@ -44,6 +57,7 @@ export function isVirtualDisplayAdapter(deviceString: string, deviceId: string):
 export function createNoopVirtualDisplayController(): VirtualDisplayController {
   return {
     isAvailable: () => false,
+    getDiagnostics: () => ({ available: false, lastError: null, devices: [] }),
     activate: () => null,
     restore: () => false,
     clipCursorToPrimary: () => undefined,
@@ -70,6 +84,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   const DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x00000001;
   const DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004;
   const ENUM_CURRENT_SETTINGS = 0xffffffff;
+  const ENUM_REGISTRY_SETTINGS = 0xfffffffe;
   const CDS_UPDATEREGISTRY = 0x00000001;
   const CDS_SET_PRIMARY = 0x00000010;
   const CDS_NORESET = 0x10000000;
@@ -122,6 +137,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   );
 
   let activeSession: VirtualDisplaySession | null = null;
+  let lastError: string | null = null;
   const movedWindows: Array<{ hwnd: unknown; left: number; top: number; width: number; height: number }> = [];
 
   const listDisplayDevices = (): EnumeratedDisplay[] => {
@@ -151,7 +167,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     return dm;
   };
 
-  const pickModeForVirtual = (deviceName: string, targetW: number, targetH: number): Buffer | null => {
+  const pickModeForVirtual = (deviceName: string, targetW: number, targetH: number): Buffer => {
     let exactMatch: Buffer | null = null;
     let bestFallback: Buffer | null = null;
     let bestArea = 0;
@@ -181,11 +197,48 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
         bestFallback = Buffer.from(probe);
       }
     }
-    return exactMatch ?? bestFallback;
+
+    if (exactMatch ?? bestFallback) {
+      return (exactMatch ?? bestFallback)!;
+    }
+
+    // Fallback: try registry mode or synthesize standard 1920x1080@60Hz (or physical size) when detached
+    probe.fill(0);
+    probe.writeUInt16LE(DEVMODE_BYTES, 68);
+    if (
+      EnumDisplaySettingsW(deviceName, ENUM_REGISTRY_SETTINGS >>> 0, probe) &&
+      probe.readUInt32LE(172) > 0 &&
+      probe.readUInt32LE(176) > 0
+    ) {
+      return Buffer.from(probe);
+    }
+
+    const synthetic = Buffer.alloc(DEVMODE_BYTES);
+    synthetic.writeUInt16LE(DEVMODE_BYTES, 68);
+    synthetic.writeUInt32LE(32, 168);
+    synthetic.writeUInt32LE(targetW > 0 ? targetW : 1920, 172);
+    synthetic.writeUInt32LE(targetH > 0 ? targetH : 1080, 176);
+    synthetic.writeUInt32LE(60, 184);
+    return synthetic;
   };
 
   const isAvailable = (): boolean => {
     return listDisplayDevices().some((d) => isVirtualDisplayAdapter(d.deviceString, d.deviceId));
+  };
+
+  const getDiagnostics = (): VirtualDisplayDiagnostics => {
+    const devices = listDisplayDevices().map((d) => ({
+      name: d.deviceName,
+      desc: d.deviceString || d.deviceId,
+      attached: (d.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) !== 0,
+      primary: (d.stateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) !== 0,
+      isVirtual: isVirtualDisplayAdapter(d.deviceString, d.deviceId),
+    }));
+    return {
+      available: devices.some((d) => d.isVirtual),
+      lastError,
+      devices,
+    };
   };
 
   const restore = (): boolean => {
@@ -251,6 +304,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
   };
 
   const activate = (preferredWidth: number, preferredHeight: number): VirtualDisplaySession | null => {
+    lastError = null;
     const devices = listDisplayDevices();
     const virtualDev = devices.find((d) => isVirtualDisplayAdapter(d.deviceString, d.deviceId));
     const physicalDev =
@@ -266,57 +320,106 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
           !isVirtualDisplayAdapter(d.deviceString, d.deviceId),
       );
 
-    if (!virtualDev || !physicalDev) {
+    if (!virtualDev) {
+      lastError = 'No Virtual Display adapter found in EnumDisplayDevicesW.';
+      return null;
+    }
+    if (!physicalDev) {
+      lastError = 'No attached physical display found.';
       return null;
     }
 
     const physMode = readCurrentDevMode(physicalDev.deviceName);
-    if (!physMode) return null;
+    if (!physMode) {
+      lastError = `Could not read current mode of ${physicalDev.deviceName}.`;
+      return null;
+    }
 
-    const targetW = preferredWidth > 0 ? preferredWidth : physMode.readUInt32LE(172);
-    const targetH = preferredHeight > 0 ? preferredHeight : physMode.readUInt32LE(176);
+    const physW = physMode.readUInt32LE(172);
+    const physH = physMode.readUInt32LE(176);
+    const targetW = preferredWidth > 0 ? preferredWidth : physW;
+    const targetH = preferredHeight > 0 ? preferredHeight : physH;
     const virtMode = pickModeForVirtual(virtualDev.deviceName, targetW, targetH);
-    if (!virtMode) return null;
-
     const virtW = virtMode.readUInt32LE(172);
     const virtH = virtMode.readUInt32LE(176);
 
-    virtMode.writeUInt32LE(
-      DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY,
-      72,
-    );
-    virtMode.writeInt32LE(0, 76);
-    virtMode.writeInt32LE(0, 80);
+    // Step 1: If virtual monitor is detached, attach it in Extend mode first before promoting to Primary
+    const wasAttached = (virtualDev.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) !== 0;
+    if (!wasAttached) {
+      const attachMode = Buffer.from(virtMode);
+      attachMode.writeUInt32LE(
+        DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY,
+        72,
+      );
+      attachMode.writeInt32LE(physW, 76);
+      attachMode.writeInt32LE(0, 80);
+
+      const stageAttach = ChangeDisplaySettingsExW(
+        virtualDev.deviceName,
+        attachMode,
+        null,
+        (CDS_UPDATEREGISTRY | CDS_NORESET) >>> 0,
+        null,
+      );
+      const commitAttach = ChangeDisplaySettingsExW(null, null, null, 0, null);
+      if (stageAttach !== DISP_CHANGE_SUCCESSFUL || commitAttach !== DISP_CHANGE_SUCCESSFUL) {
+        lastError = `Failed attaching detached virtual display (stage=${stageAttach}, commit=${commitAttach}).`;
+        restore();
+        return null;
+      }
+    }
+
+    // Step 2: Set virtual display as Primary at (0, 0) and move physical display to (virtW, 0)
+    const activeVirtMode = readCurrentDevMode(virtualDev.deviceName) ?? Buffer.from(virtMode);
+    activeVirtMode.writeUInt32LE(DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT, 72);
+    activeVirtMode.writeInt32LE(0, 76);
+    activeVirtMode.writeInt32LE(0, 80);
 
     const stageVirt = ChangeDisplaySettingsExW(
       virtualDev.deviceName,
-      virtMode,
+      activeVirtMode,
       null,
       (CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET) >>> 0,
       null,
     );
     if (stageVirt !== DISP_CHANGE_SUCCESSFUL) {
+      lastError = `Failed setting virtual display as primary (code=${stageVirt}).`;
+      restore();
       return null;
     }
 
-    physMode.writeUInt32LE(DM_POSITION, 72);
-    physMode.writeInt32LE(virtW, 76);
-    physMode.writeInt32LE(0, 80);
+    const activePhysMode = readCurrentDevMode(physicalDev.deviceName) ?? Buffer.from(physMode);
+    activePhysMode.writeUInt32LE(DM_POSITION, 72);
+    activePhysMode.writeInt32LE(virtW, 76);
+    activePhysMode.writeInt32LE(0, 80);
 
     const stagePhys = ChangeDisplaySettingsExW(
       physicalDev.deviceName,
-      physMode,
+      activePhysMode,
       null,
       (CDS_UPDATEREGISTRY | CDS_NORESET) >>> 0,
       null,
     );
     if (stagePhys !== DISP_CHANGE_SUCCESSFUL) {
+      lastError = `Failed moving physical display (code=${stagePhys}).`;
       restore();
       return null;
     }
 
     const commitRes = ChangeDisplaySettingsExW(null, null, null, 0, null);
     if (commitRes !== DISP_CHANGE_SUCCESSFUL) {
+      lastError = `Failed committing virtual display topology (code=${commitRes}).`;
+      restore();
+      return null;
+    }
+
+    const updatedVirtual = listDisplayDevices().find((d) => d.deviceName === virtualDev.deviceName);
+    if (
+      !updatedVirtual ||
+      (updatedVirtual.stateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) === 0 ||
+      (updatedVirtual.stateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) === 0
+    ) {
+      lastError = 'Virtual display did not become primary after ChangeDisplaySettingsExW.';
       restore();
       return null;
     }
@@ -408,6 +511,7 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
 
   cachedWin32VirtualDisplayController = {
     isAvailable,
+    getDiagnostics,
     activate,
     restore,
     clipCursorToPrimary,

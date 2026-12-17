@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { app, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, screen, session, shell, systemPreferences } from 'electron';
 import type { InputDriver } from './input/InputDriver';
@@ -133,7 +135,12 @@ async function switchCaptureToPrimaryDisplay(previousPrimaryId: string): Promise
   }
 }
 
-async function applyFocusModeToggle(enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+async function applyFocusModeToggle(enabled: boolean): Promise<{
+  ok: boolean;
+  error?: string;
+  mode?: 'virtual' | 'overlay';
+  vddError?: string;
+}> {
   const wasVirtual = focusMode.isVirtualDisplayActive;
   const previousPrimaryId = String(screen.getPrimaryDisplay().id);
   const res = focusMode.setEnabled(enabled);
@@ -144,7 +151,11 @@ async function applyFocusModeToggle(enabled: boolean): Promise<{ ok: boolean; er
     await switchCaptureToPrimaryDisplay(previousPrimaryId);
   }
 
-  return res;
+  return {
+    ...res,
+    mode: enabled ? (focusMode.isVirtualDisplayActive ? 'virtual' : 'overlay') : undefined,
+    vddError: focusMode.getVirtualDisplayDiagnostics().lastError ?? undefined,
+  };
 }
 
 async function syncLocalRevokeOnly(): Promise<void> {
@@ -378,7 +389,40 @@ app.whenReady().then(() => {
     nativeInputActive: inputDriver.isNativeActive,
     panicShortcut: PANIC_SHORTCUT,
     displayPowerAvailable: focusMode.isAvailable,
+    virtualDisplay: focusMode.getVirtualDisplayDiagnostics(),
   }));
+
+  ipcMain.handle('agent:install-vdd', async () => {
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Virtual Display Driver is Windows-only.' };
+    }
+    const vddScript = path.join(process.resourcesPath, 'vdd', 'install-vdd.ps1');
+    const nefconExe = path.join(process.resourcesPath, 'vdd', 'nefconw.exe');
+    if (!fs.existsSync(vddScript) || !fs.existsSync(nefconExe)) {
+      return {
+        ok: false,
+        error: 'Driver files are not bundled in Portable mode. Please install AnyDesk-Windows-Agent-Setup.exe.',
+      };
+    }
+
+    const escaped = vddScript.replace(/'/g, "''");
+    const psCmd = `Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${escaped}"'`;
+
+    return await new Promise<{ ok: boolean; error?: string; virtualDisplay?: ReturnType<FocusModeManager['getVirtualDisplayDiagnostics']> }>((resolve) => {
+      execFile('powershell.exe', ['-NoProfile', '-Command', psCmd], { timeout: 90_000 }, (err) => {
+        const diagnostics = focusMode.getVirtualDisplayDiagnostics();
+        if (err) {
+          resolve({ ok: false, error: err.message, virtualDisplay: diagnostics });
+          return;
+        }
+        resolve({
+          ok: diagnostics.available,
+          error: diagnostics.available ? undefined : 'Installer finished, but Virtual Display adapter was not detected yet.',
+          virtualDisplay: diagnostics,
+        });
+      });
+    });
+  });
 
   ipcMain.handle('agent:mac-permissions', () => getMacPermissions());
 

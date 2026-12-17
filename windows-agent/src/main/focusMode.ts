@@ -777,6 +777,10 @@ export class FocusModeManager {
     return this.virtualSession !== null;
   }
 
+  getVirtualDisplayDiagnostics() {
+    return this.virtualDisplay.getDiagnostics();
+  }
+
   setEnabled(enabled: boolean): { ok: boolean; error?: string } {
     if (!enabled) {
       this.restore();

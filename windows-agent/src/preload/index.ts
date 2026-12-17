@@ -41,8 +41,21 @@ contextBridge.exposeInMainWorld('agentApi', {
     nativeInputActive: boolean;
     panicShortcut: string;
     displayPowerAvailable: boolean;
-  }> =>
-    ipcRenderer.invoke('agent:platform-info'),
+    virtualDisplay: {
+      available: boolean;
+      lastError: string | null;
+      devices: Array<{ name: string; desc: string; attached: boolean; primary: boolean; isVirtual: boolean }>;
+    };
+  }> => ipcRenderer.invoke('agent:platform-info'),
+  installVirtualDisplayDriver: (): Promise<{
+    ok: boolean;
+    error?: string;
+    virtualDisplay?: {
+      available: boolean;
+      lastError: string | null;
+      devices: Array<{ name: string; desc: string; attached: boolean; primary: boolean; isVirtual: boolean }>;
+    };
+  }> => ipcRenderer.invoke('agent:install-vdd'),
   getMacPermissions: (): Promise<{
     accessibility: boolean;
     screenRecording: string;
@@ -52,12 +65,12 @@ contextBridge.exposeInMainWorld('agentApi', {
     screenRecording: string;
   }> => ipcRenderer.invoke('agent:request-mac-permissions'),
   restartAgent: (): Promise<void> => ipcRenderer.invoke('agent:restart'),
-  setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
+  setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string; mode?: 'virtual' | 'overlay'; vddError?: string }> =>
     ipcRenderer.invoke('display:set-blackout', enabled),
   setDisplayBlackoutFromRemote: (
     enabled: boolean,
     controllerId: string,
-  ): Promise<{ ok: boolean; error?: string }> =>
+  ): Promise<{ ok: boolean; error?: string; mode?: 'virtual' | 'overlay'; vddError?: string }> =>
     ipcRenderer.invoke('display:set-blackout-remote', { enabled, controllerId }),
   onHostRevoked: (cb: (payload: { revokedControllerId: string | null; reason: string }) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, payload: { revokedControllerId: string | null; reason: string }) => cb(payload);

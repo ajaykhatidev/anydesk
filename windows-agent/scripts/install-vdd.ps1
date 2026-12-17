@@ -1,70 +1,100 @@
 $ErrorActionPreference = 'Stop'
 
-$vddDir = $PSScriptRoot
-$nefcon = Join-Path $vddDir 'nefconw.exe'
-$inf = Join-Path $vddDir 'MttVDD.inf'
+$logDir = Join-Path $env:ProgramData 'AnyDeskAgent'
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+$logFile = Join-Path $logDir 'vdd-install.log'
+Start-Transcript -Path $logFile -Force | Out-Null
 
-if (-not (Test-Path $nefcon) -or -not (Test-Path $inf)) {
-  Write-Host 'Virtual Display Driver files not bundled; skipping VDD setup.'
-  exit 0
-}
+try {
+  $vddDir = $PSScriptRoot
+  $nefcon = Join-Path $vddDir 'nefconw.exe'
+  $inf = Join-Path $vddDir 'MttVDD.inf'
 
-# Import embedded SignPath / publisher certificates from driver .cat files into TrustedPublisher
-Get-ChildItem -Path $vddDir -Filter '*.cat' | ForEach-Object {
-  try {
-    $catBytes = [System.IO.File]::ReadAllBytes($_.FullName)
-    $certs = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2Collection
-    $certs.Import($catBytes)
-    foreach ($cert in $certs) {
-      $tempCer = Join-Path $env:TEMP ("vdd-" + $cert.Thumbprint + ".cer")
-      [System.IO.File]::WriteAllBytes($tempCer, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
-      Import-Certificate -FilePath $tempCer -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' | Out-Null
-      Remove-Item $tempCer -Force -ErrorAction SilentlyContinue
-    }
-  } catch {
-    Write-Warning "Failed importing certificate from $($_.Name): $_"
+  if (-not (Test-Path $nefcon) -or -not (Test-Path $inf)) {
+    Write-Host 'Virtual Display Driver files not bundled; skipping VDD setup.'
+    exit 0
   }
-}
 
-# Ensure default vdd_settings.xml exists with 1 virtual monitor configured
-$configDir = 'C:\VirtualDisplayDriver'
-$configFile = Join-Path $configDir 'vdd_settings.xml'
-if (-not (Test-Path $configFile)) {
+  # Import embedded SignPath / publisher certificates from driver .cat files
+  Get-ChildItem -Path $vddDir -Filter '*.cat' | ForEach-Object {
+    try {
+      $catBytes = [System.IO.File]::ReadAllBytes($_.FullName)
+      $certs = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2Collection
+      $certs.Import($catBytes)
+      foreach ($cert in $certs) {
+        $tempCer = Join-Path $env:TEMP ("vdd-" + $cert.Thumbprint + ".cer")
+        [System.IO.File]::WriteAllBytes($tempCer, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+        Import-Certificate -FilePath $tempCer -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' | Out-Null
+        if ($cert.Subject -eq $cert.Issuer) {
+          Import-Certificate -FilePath $tempCer -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+        }
+        Remove-Item $tempCer -Force -ErrorAction SilentlyContinue
+      }
+    } catch {
+      Write-Warning "Failed importing certificate from $($_.Name): $_"
+    }
+  }
+
+  # Use official vdd_settings.xml (<monitors><count>1</count></monitors>)
+  $configDir = 'C:\VirtualDisplayDriver'
+  $configFile = Join-Path $configDir 'vdd_settings.xml'
+  $bundledXml = Join-Path $vddDir 'vdd_settings.xml'
   New-Item -ItemType Directory -Path $configDir -Force | Out-Null
-  @'
-<?xml version="1.0" encoding="utf-8"?>
+
+  $shouldWriteXml = -not (Test-Path $configFile)
+  if (-not $shouldWriteXml) {
+    $existingXml = Get-Content -Path $configFile -Raw -ErrorAction SilentlyContinue
+    if ($existingXml -and $existingXml -notmatch '<monitors>') {
+      $shouldWriteXml = $true
+    }
+  }
+
+  if ($shouldWriteXml) {
+    if (Test-Path $bundledXml) {
+      Copy-Item -Path $bundledXml -Destination $configFile -Force
+    } else {
+      @'
+<?xml version='1.0' encoding='utf-8'?>
 <vdd_settings>
-  <settings>
+  <monitors>
     <count>1</count>
-  </settings>
+  </monitors>
+  <gpu>
+    <friendlyname>default</friendlyname>
+  </gpu>
   <resolutions>
-    <resolution width="1920" height="1080" refreshRate="60" />
-    <resolution width="1600" height="900" refreshRate="60" />
-    <resolution width="1366" height="768" refreshRate="60" />
-    <resolution width="2560" height="1440" refreshRate="60" />
+    <resolution>
+      <width>1920</width>
+      <height>1080</height>
+      <refresh_rate>60</refresh_rate>
+    </resolution>
   </resolutions>
 </vdd_settings>
 '@ | Set-Content -Path $configFile -Encoding UTF8
-}
-
-# Avoid creating duplicate Root\MttVDD nodes if already installed
-$existing = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
-  $_.InstanceId -like 'ROOT\MTTVDD*' -or ($_.HardwareID -contains 'Root\MttVDD')
-}
-
-if (-not $existing) {
-  Push-Location $vddDir
-  try {
-    & $nefcon install $inf 'Root\MttVDD' | Out-Null
-    Start-Sleep -Seconds 4
-  } finally {
-    Pop-Location
+    }
   }
-}
 
-# Detach virtual monitor from active desktop until Focus Mode turns it on
-try {
-  Add-Type -TypeDefinition @'
+  # Install Root\MttVDD if not already present in PnP
+  $existing = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+    $_.InstanceId -like 'ROOT\MTTVDD*' -or ($_.HardwareID -contains 'Root\MttVDD')
+  }
+
+  if (-not $existing) {
+    Push-Location $vddDir
+    try {
+      Write-Host "Installing MttVDD via nefconw..."
+      & $nefcon install $inf 'Root\MttVDD'
+      Start-Sleep -Seconds 4
+    } finally {
+      Pop-Location
+    }
+  } else {
+    Write-Host "MttVDD device already present: $($existing.InstanceId)"
+  }
+
+  # Detach virtual monitor from active desktop until Focus Mode turns it on
+  try {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
@@ -110,7 +140,10 @@ public static class VddDetacher {
   }
 }
 '@
-  [VddDetacher]::DetachVirtualMonitors()
-} catch {
-  Write-Warning "Could not detach initial VDD monitor cleanly: $_"
+    [VddDetacher]::DetachVirtualMonitors()
+  } catch {
+    Write-Warning "Could not detach initial VDD monitor cleanly: $_"
+  }
+} finally {
+  Stop-Transcript | Out-Null
 }
