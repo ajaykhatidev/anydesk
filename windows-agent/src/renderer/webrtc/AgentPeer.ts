@@ -38,6 +38,7 @@ export class AgentPeer {
   private pendingCandidates: IceCandidateData[] = [];
   private activeFileTransferId: string | null = null;
   private fileQueue: Promise<void> = Promise.resolve();
+  private videoSender: RTCRtpSender | null = null;
 
   constructor(private readonly opts: AgentPeerOptions) {
     this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
@@ -46,7 +47,10 @@ export class AgentPeer {
       if (track.kind === 'video') {
         track.contentHint = 'detail';
       }
-      this.pc.addTrack(track, opts.stream);
+      const sender = this.pc.addTrack(track, opts.stream);
+      if (track.kind === 'video') {
+        this.videoSender = sender;
+      }
     }
 
     this.unreliableChannel = this.pc.createDataChannel(DATA_CHANNEL_UNRELIABLE, {
@@ -189,6 +193,24 @@ export class AgentPeer {
     };
   }
 
+  private async tuneVideoSender(): Promise<void> {
+    if (!this.videoSender) return;
+    try {
+      const params = this.videoSender.getParameters();
+      params.degradationPreference = 'maintain-framerate';
+      if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+        params.encodings[0] = {
+          ...params.encodings[0],
+          maxFramerate: 60,
+          maxBitrate: 6_000_000,
+        };
+      }
+      await this.videoSender.setParameters(params);
+    } catch {
+      // Ignore if Chromium version rejects optional encoding parameters
+    }
+  }
+
   async createAndSendOffer(): Promise<void> {
     const offer = await this.pc.createOffer();
     this.opts.socket.emit('webrtc-offer', {
@@ -197,6 +219,7 @@ export class AgentPeer {
       sdp: offer,
     });
     await this.pc.setLocalDescription(offer);
+    await this.tuneVideoSender();
   }
 
   async handleAnswer(sdp: SessionDescriptionData): Promise<void> {

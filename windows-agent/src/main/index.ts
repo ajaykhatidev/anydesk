@@ -21,7 +21,39 @@ let inputDriver: InputDriver;
 let controlGuard: ControlGuard;
 let fileReceiver: FileReceiver;
 let focusMode: FocusModeManager;
-let inputQueue: Promise<void> = Promise.resolve();
+interface QueuedInputItem {
+  senderId: string;
+  event: unknown;
+}
+
+const pendingInputs: QueuedInputItem[] = [];
+let drainingInputs = false;
+
+function canRaiseWindowOrder(event: unknown): boolean {
+  if (!event || typeof event !== 'object') return false;
+  const type = (event as { type?: unknown }).type;
+  return type === 'mouse_down' || type === 'mouse_up' || type === 'key_down';
+}
+
+async function drainInputQueue(): Promise<void> {
+  if (drainingInputs) return;
+  drainingInputs = true;
+  try {
+    while (pendingInputs.length > 0) {
+      const next = pendingInputs.shift()!;
+      try {
+        const handled = await controlGuard.handleInput(next.senderId, next.event);
+        if (handled && focusMode.isEnabled && canRaiseWindowOrder(next.event)) {
+          focusMode.raiseOverlays();
+        }
+      } catch {
+        // Ignore transient input injection failures
+      }
+    }
+  } finally {
+    drainingInputs = false;
+  }
+}
 let isConsentPromptOpen = false;
 let activeCaptureSourceId: string | null = null;
 
@@ -213,10 +245,25 @@ app.whenReady().then(() => {
   });
 
   ipcMain.on('control:input', (_event, payload: { senderId: string; event: unknown }) => {
-    inputQueue = inputQueue
-      .then(() => controlGuard.handleInput(payload.senderId, payload.event))
-      .then(() => undefined)
-      .catch(() => undefined);
+    const isMove =
+      payload.event !== null &&
+      typeof payload.event === 'object' &&
+      (payload.event as { type?: unknown }).type === 'mouse_move';
+    const tail = pendingInputs[pendingInputs.length - 1];
+    if (
+      isMove &&
+      tail &&
+      tail.senderId === payload.senderId &&
+      tail.event !== null &&
+      typeof tail.event === 'object' &&
+      (tail.event as { type?: unknown }).type === 'mouse_move'
+    ) {
+      // Drop stale intermediate cursor positions under bursty WebRTC delivery
+      tail.event = payload.event;
+    } else {
+      pendingInputs.push({ senderId: payload.senderId, event: payload.event });
+    }
+    void drainInputQueue();
   });
 
   ipcMain.handle(

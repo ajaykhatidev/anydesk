@@ -4,6 +4,7 @@ import { REMOTE_INPUT_EXTRA_INFO } from './input/WindowsInputDriver';
 export interface OverlayController {
   showAll(): void;
   hideAll(): void;
+  raiseAll?(): void;
 }
 
 export interface InputBlocker {
@@ -43,7 +44,37 @@ function createWin32OverlayController(): OverlayController {
   const SWP_NOMOVE = 0x0002;
   const SWP_NOACTIVATE = 0x0010;
   const SWP_SHOWWINDOW = 0x0040;
+  const SWP_NOSENDCHANGING = 0x0400;
+  const GW_HWNDPREV = 3;
   const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+  const SM_CXCURSOR = 13;
+  const SM_CYCURSOR = 14;
+  const SPI_SETCURSORS = 0x0057;
+  const WINEVENT_SKIPOWNPROCESS = 0x0002;
+  const EVENT_SYSTEM_FOREGROUND = 0x0003;
+  const EVENT_SYSTEM_SWITCHEND = 0x0015;
+  const EVENT_OBJECT_SHOW = 0x8002;
+  const EVENT_OBJECT_HIDE = 0x8003;
+  const EVENT_OBJECT_REORDER = 0x8004;
+  const EVENT_OBJECT_FOCUS = 0x8005;
+  const OBJID_WINDOW = 0;
+
+  const SYSTEM_CURSOR_IDS = [
+    32512, // OCR_NORMAL
+    32513, // OCR_IBEAM
+    32514, // OCR_WAIT
+    32515, // OCR_CROSS
+    32516, // OCR_UP
+    32642, // OCR_SIZENWSE
+    32643, // OCR_SIZENESW
+    32644, // OCR_SIZEWE
+    32645, // OCR_SIZENS
+    32646, // OCR_SIZEALL
+    32648, // OCR_NO
+    32649, // OCR_HAND
+    32650, // OCR_APPSTARTING
+    32651, // OCR_HELP
+  ];
 
   const RECT = koffi.struct('FOCUS_RECT', {
     left: 'int32',
@@ -63,6 +94,9 @@ function createWin32OverlayController(): OverlayController {
 
   const WndProcProto = koffi.proto(
     'intptr_t __stdcall FocusOverlayWndProc(void *hWnd, uint32 msg, uintptr_t wParam, intptr_t lParam)',
+  );
+  const WinEventProcProto = koffi.proto(
+    'void __stdcall FocusWinEventProc(void *hWinEventHook, uint32 event, void *hwnd, int32 idObject, int32 idChild, uint32 idEventThread, uint32 dwmsEventTime)',
   );
 
   const WNDCLASSEXW = koffi.struct('FOCUS_WNDCLASSEXW', {
@@ -107,6 +141,7 @@ function createWin32OverlayController(): OverlayController {
   const DrawTextW = user32.func(
     'int32 __stdcall DrawTextW(void *hdc, const char16 *lpchText, int32 cchText, FOCUS_RECT *lprc, uint32 format)',
   );
+  const GetWindow = user32.func('void * __stdcall GetWindow(void *hWnd, uint32 uCmd)');
   const SetWindowPos = user32.func(
     'bool __stdcall SetWindowPos(void *hWnd, intptr_t hWndInsertAfter, int32 X, int32 Y, int32 cx, int32 cy, uint32 uFlags)',
   );
@@ -116,6 +151,20 @@ function createWin32OverlayController(): OverlayController {
   const SetWindowDisplayAffinity = user32.func(
     'bool __stdcall SetWindowDisplayAffinity(void *hWnd, uint32 dwAffinity)',
   );
+  const GetSystemMetrics = user32.func('int32 __stdcall GetSystemMetrics(int32 nIndex)');
+  const CreateCursor = user32.func(
+    'void * __stdcall CreateCursor(void *hInst, int32 xHotSpot, int32 yHotSpot, int32 nWidth, int32 nHeight, const uint8 *pvANDPlane, const uint8 *pvXORPlane)',
+  );
+  const DestroyCursor = user32.func('bool __stdcall DestroyCursor(void *hCursor)');
+  const CopyIcon = user32.func('void * __stdcall CopyIcon(void *hIcon)');
+  const SetSystemCursor = user32.func('bool __stdcall SetSystemCursor(void *hcur, uint32 id)');
+  const SystemParametersInfoW = user32.func(
+    'bool __stdcall SystemParametersInfoW(uint32 uiAction, uint32 uiParam, void *pvParam, uint32 fWinIni)',
+  );
+  const SetWinEventHook = user32.func(
+    'void * __stdcall SetWinEventHook(uint32 eventMin, uint32 eventMax, void *hmodWinEventProc, FocusWinEventProc *lpfnWinEventProc, uint32 idProcess, uint32 idThread, uint32 dwFlags)',
+  );
+  const UnhookWinEvent = user32.func('bool __stdcall UnhookWinEvent(void *hWinEventHook)');
 
   const CLASS_NAME = 'AnyDeskFocusOverlayClass';
   let classRegistered = false;
@@ -124,6 +173,49 @@ function createWin32OverlayController(): OverlayController {
   const blackBrush = GetStockObject(BLACK_BRUSH);
   const overlayHwnds: unknown[] = [];
   let keepTopTimer: NodeJS.Timeout | null = null;
+  let winEventHookFg: unknown = null;
+  let winEventHookObj: unknown = null;
+  let winEventCb: unknown = null;
+  let cursorHidden = false;
+
+  const raiseAll = () => {
+    for (const hwnd of overlayHwnds) {
+      if (!GetWindow(hwnd, GW_HWNDPREV)) {
+        continue;
+      }
+      SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    }
+  };
+
+  const hideSystemCursors = () => {
+    const hInst = GetModuleHandleW(null);
+    const cx = Math.max(16, GetSystemMetrics(SM_CXCURSOR) || 32);
+    const cy = Math.max(16, GetSystemMetrics(SM_CYCURSOR) || 32);
+    const byteLen = Math.ceil(cx / 8) * cy;
+    const andPlane = Buffer.alloc(byteLen, 0xff);
+    const xorPlane = Buffer.alloc(byteLen, 0x00);
+
+    const blankCursor = CreateCursor(hInst, 0, 0, cx, cy, andPlane, xorPlane);
+    if (!blankCursor) return;
+
+    try {
+      for (const id of SYSTEM_CURSOR_IDS) {
+        const copy = CopyIcon(blankCursor);
+        if (copy) {
+          SetSystemCursor(copy, id);
+        }
+      }
+      cursorHidden = true;
+    } finally {
+      DestroyCursor(blankCursor);
+    }
+  };
+
+  const restoreSystemCursors = () => {
+    if (!cursorHidden) return;
+    SystemParametersInfoW(SPI_SETCURSORS, 0, null, 0);
+    cursorHidden = false;
+  };
 
   const ensureClass = () => {
     if (classRegistered) return;
@@ -175,6 +267,19 @@ function createWin32OverlayController(): OverlayController {
       clearInterval(keepTopTimer);
       keepTopTimer = null;
     }
+    if (winEventHookFg) {
+      UnhookWinEvent(winEventHookFg);
+      winEventHookFg = null;
+    }
+    if (winEventHookObj) {
+      UnhookWinEvent(winEventHookObj);
+      winEventHookObj = null;
+    }
+    if (winEventCb) {
+      koffi.unregister(winEventCb);
+      winEventCb = null;
+    }
+    restoreSystemCursors();
     while (overlayHwnds.length > 0) {
       const hwnd = overlayHwnds.pop();
       if (hwnd) {
@@ -230,14 +335,43 @@ function createWin32OverlayController(): OverlayController {
       }
     }
 
-    keepTopTimer = setInterval(() => {
-      for (const hwnd of overlayHwnds) {
-        SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-      }
-    }, 500);
+    hideSystemCursors();
+
+    winEventCb = koffi.register(
+      (_hook: unknown, event: number, _hwnd: unknown, idObject: number) => {
+        if (event === EVENT_OBJECT_HIDE || event === EVENT_OBJECT_REORDER) {
+          return;
+        }
+        if (event >= EVENT_OBJECT_SHOW && idObject !== OBJID_WINDOW) {
+          return;
+        }
+        raiseAll();
+      },
+      koffi.pointer(WinEventProcProto),
+    );
+    winEventHookFg = SetWinEventHook(
+      EVENT_SYSTEM_FOREGROUND,
+      EVENT_SYSTEM_SWITCHEND,
+      null,
+      winEventCb,
+      0,
+      0,
+      WINEVENT_SKIPOWNPROCESS,
+    );
+    winEventHookObj = SetWinEventHook(
+      EVENT_OBJECT_SHOW,
+      EVENT_OBJECT_FOCUS,
+      null,
+      winEventCb,
+      0,
+      0,
+      WINEVENT_SKIPOWNPROCESS,
+    );
+
+    keepTopTimer = setInterval(raiseAll, 150);
   };
 
-  return { showAll, hideAll };
+  return { showAll, hideAll, raiseAll };
 }
 
 function createElectronOverlayController(): OverlayController {
@@ -650,6 +784,12 @@ export class FocusModeManager {
     } finally {
       this.overlay.hideAll();
       this.enabled = false;
+    }
+  }
+
+  raiseOverlays(): void {
+    if (this.enabled) {
+      this.overlay.raiseAll?.();
     }
   }
 }

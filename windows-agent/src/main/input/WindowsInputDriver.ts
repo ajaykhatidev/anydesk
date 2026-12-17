@@ -134,6 +134,21 @@ function createWin32Api(): Win32Api | null {
   };
 }
 
+function physicalPointToVirtualDesktop(
+  physicalX: number,
+  physicalY: number,
+  virtualScreen: VirtualScreenMetrics,
+): { absX: number; absY: number } {
+  const vw = Math.max(1, virtualScreen.width);
+  const vh = Math.max(1, virtualScreen.height);
+  const absX = Math.round(((physicalX - virtualScreen.x) * 65535) / Math.max(1, vw - 1));
+  const absY = Math.round(((physicalY - virtualScreen.y) * 65535) / Math.max(1, vh - 1));
+  return {
+    absX: Math.max(0, Math.min(65535, absX)),
+    absY: Math.max(0, Math.min(65535, absY)),
+  };
+}
+
 /**
  * Maps normalized [0,1] coordinates within a display's DIP bounds to physical pixels
  * using Electron's `screen.dipToScreenPoint` (fixes mixed-DPI multi-monitor offset bugs),
@@ -161,16 +176,11 @@ export function mapNormalizedToVirtualDesktop(
 
   const physicalX = topLeft.x + clampedX * physWidth;
   const physicalY = topLeft.y + clampedY * physHeight;
-
-  const vw = Math.max(1, virtualScreen.width);
-  const vh = Math.max(1, virtualScreen.height);
-
-  const absX = Math.round(((physicalX - virtualScreen.x) * 65535) / Math.max(1, vw - 1));
-  const absY = Math.round(((physicalY - virtualScreen.y) * 65535) / Math.max(1, vh - 1));
+  const { absX, absY } = physicalPointToVirtualDesktop(physicalX, physicalY, virtualScreen);
 
   return {
-    absX: Math.max(0, Math.min(65535, absX)),
-    absY: Math.max(0, Math.min(65535, absY)),
+    absX,
+    absY,
     physicalX: Math.round(physicalX),
     physicalY: Math.round(physicalY),
   };
@@ -186,6 +196,14 @@ export class WindowsInputDriver implements InputDriver {
   private readonly pressedButtons = new Set<MouseButton>();
   private readonly win32: Win32Api | null;
   private lastNormalized = { x: 0.5, y: 0.5 };
+  private cachedMetrics: {
+    topLeftX: number;
+    topLeftY: number;
+    physWidth: number;
+    physHeight: number;
+    virtualScreen: VirtualScreenMetrics;
+    expiresAt: number;
+  } | null = null;
 
   constructor(private readonly dipToPhysical: DipToPhysicalConverter = (pt) => pt, customWin32?: Win32Api | null) {
     this.win32 = customWin32 !== undefined ? customWin32 : createWin32Api();
@@ -201,24 +219,44 @@ export class WindowsInputDriver implements InputDriver {
 
   setTargetDisplay(display: TargetDisplayInfo): void {
     this.targetDisplay = display;
+    this.cachedMetrics = null;
   }
 
   private getAbsCoords(nx: number, ny: number): { absX: number; absY: number } {
-    this.lastNormalized = { x: clamp01(nx), y: clamp01(ny) };
-    const virtualScreen = this.win32?.getVirtualScreen() ?? {
-      x: this.targetDisplay.bounds.x,
-      y: this.targetDisplay.bounds.y,
-      width: Math.round(this.targetDisplay.bounds.width * this.targetDisplay.scaleFactor),
-      height: Math.round(this.targetDisplay.bounds.height * this.targetDisplay.scaleFactor),
-    };
-    const mapped = mapNormalizedToVirtualDesktop(
-      nx,
-      ny,
-      this.targetDisplay.bounds,
-      this.dipToPhysical,
+    const clampedX = clamp01(nx);
+    const clampedY = clamp01(ny);
+    this.lastNormalized = { x: clampedX, y: clampedY };
+
+    const now = Date.now();
+    if (!this.cachedMetrics || now >= this.cachedMetrics.expiresAt) {
+      const bounds = this.targetDisplay.bounds;
+      const virtualScreen = this.win32?.getVirtualScreen() ?? {
+        x: bounds.x,
+        y: bounds.y,
+        width: Math.round(bounds.width * this.targetDisplay.scaleFactor),
+        height: Math.round(bounds.height * this.targetDisplay.scaleFactor),
+      };
+      const topLeft = this.dipToPhysical({ x: bounds.x, y: bounds.y });
+      const bottomRight = this.dipToPhysical({
+        x: bounds.x + bounds.width,
+        y: bounds.y + bounds.height,
+      });
+      this.cachedMetrics = {
+        topLeftX: topLeft.x,
+        topLeftY: topLeft.y,
+        physWidth: Math.max(1, bottomRight.x - topLeft.x),
+        physHeight: Math.max(1, bottomRight.y - topLeft.y),
+        virtualScreen,
+        expiresAt: now + 1000,
+      };
+    }
+
+    const { topLeftX, topLeftY, physWidth, physHeight, virtualScreen } = this.cachedMetrics;
+    return physicalPointToVirtualDesktop(
+      topLeftX + clampedX * physWidth,
+      topLeftY + clampedY * physHeight,
       virtualScreen,
     );
-    return { absX: mapped.absX, absY: mapped.absY };
   }
 
   async moveMouse(nx: number, ny: number): Promise<void> {
