@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { app, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } from 'electron';
+import { app, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, screen, session, shell, systemPreferences } from 'electron';
 import type { InputDriver } from './input/InputDriver';
 import { MacInputDriver } from './input/MacInputDriver';
 import { WindowsInputDriver } from './input/WindowsInputDriver';
@@ -23,6 +23,7 @@ let fileReceiver: FileReceiver;
 let focusMode: FocusModeManager;
 let inputQueue: Promise<void> = Promise.resolve();
 let isConsentPromptOpen = false;
+let activeCaptureSourceId: string | null = null;
 
 function getMacPermissions() {
   if (process.platform !== 'darwin') {
@@ -108,12 +109,27 @@ app.whenReady().then(() => {
   windowManager.createMainWindow();
   windowManager.createTray();
 
+  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+    void desktopCapturer
+      .getSources({ types: ['screen'] })
+      .then((sources) => {
+        const matched = sources.find((s) => s.id === activeCaptureSourceId) ?? sources[0];
+        callback(matched ? { video: matched } : {});
+      })
+      .catch(() => callback({}));
+  });
+
   globalShortcut.register(PANIC_SHORTCUT, () => {
     void triggerPanicRevoke('panic_shortcut');
   });
 
   ipcMain.handle('screen:list-sources', async () => {
     return listScreenSources();
+  });
+
+  ipcMain.handle('screen:prepare-capture', (_event, sourceId: string) => {
+    activeCaptureSourceId = sourceId;
+    return { ok: true };
   });
 
   ipcMain.handle('screen:select-display', (_event, display: { displayId: string; bounds: { x: number; y: number; width: number; height: number }; scaleFactor: number }) => {

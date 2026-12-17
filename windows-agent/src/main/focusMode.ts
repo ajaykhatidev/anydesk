@@ -12,29 +12,162 @@ export interface InputBlocker {
   disable(): void;
 }
 
-function createWin32DisplayAffinitySetter(): ((win: Electron.BrowserWindow) => boolean) | null {
-  if (process.platform !== 'win32') return null;
+function createWin32OverlayController(): OverlayController {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const koffi = require('koffi');
   const user32 = koffi.load('user32.dll');
-  const SetWindowDisplayAffinity = user32.func(
-    'bool __stdcall SetWindowDisplayAffinity(uintptr_t hWnd, uint32 dwAffinity)',
-  );
+  const gdi32 = koffi.load('gdi32.dll');
+  const kernel32 = koffi.load('kernel32.dll');
+
+  const BLACK_BRUSH = 4;
+  const SM_XVIRTUALSCREEN = 76;
+  const SM_YVIRTUALSCREEN = 77;
+  const SM_CXVIRTUALSCREEN = 78;
+  const SM_CYVIRTUALSCREEN = 79;
+
+  const WS_POPUP = 0x80000000;
+  const WS_EX_TOPMOST = 0x00000008;
+  const WS_EX_TRANSPARENT = 0x00000020;
+  const WS_EX_TOOLWINDOW = 0x00000080;
+  const WS_EX_LAYERED = 0x00080000;
+  const WS_EX_NOACTIVATE = 0x08000000;
+
+  const LWA_ALPHA = 0x00000002;
+  const SW_SHOWNA = 8;
+  const SWP_NOSIZE = 0x0001;
+  const SWP_NOMOVE = 0x0002;
+  const SWP_NOACTIVATE = 0x0010;
+  const SWP_SHOWWINDOW = 0x0040;
   const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
-  return (win: Electron.BrowserWindow) => {
-    if (win.isDestroyed()) return false;
-    const handle = win.getNativeWindowHandle();
-    const hwnd = handle.byteLength >= 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
-    return Boolean(SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE));
+  const WNDCLASSEXW = koffi.struct('FOCUS_WNDCLASSEXW', {
+    cbSize: 'uint32',
+    style: 'uint32',
+    lpfnWndProc: 'void *',
+    cbClsExtra: 'int32',
+    cbWndExtra: 'int32',
+    hInstance: 'void *',
+    hIcon: 'void *',
+    hCursor: 'void *',
+    hbrBackground: 'void *',
+    lpszMenuName: 'void *',
+    lpszClassName: 'const char16 *',
+    hIconSm: 'void *',
+  });
+
+  const GetModuleHandleW = kernel32.func('void * __stdcall GetModuleHandleW(const char16 *lpModuleName)');
+  const GetProcAddress = kernel32.func('void * __stdcall GetProcAddress(void *hModule, const char *lpProcName)');
+  const GetStockObject = gdi32.func('void * __stdcall GetStockObject(int32 i)');
+  const GetSystemMetrics = user32.func('int32 __stdcall GetSystemMetrics(int32 nIndex)');
+  const RegisterClassExW = user32.func('uint16 __stdcall RegisterClassExW(FOCUS_WNDCLASSEXW *lpwcx)');
+  const CreateWindowExW = user32.func(
+    'void * __stdcall CreateWindowExW(uint32 dwExStyle, const char16 *lpClassName, const char16 *lpWindowName, uint32 dwStyle, int32 X, int32 Y, int32 nWidth, int32 nHeight, void *hWndParent, void *hMenu, void *hInstance, void *lpParam)',
+  );
+  const DestroyWindow = user32.func('bool __stdcall DestroyWindow(void *hWnd)');
+  const ShowWindow = user32.func('bool __stdcall ShowWindow(void *hWnd, int32 nCmdShow)');
+  const UpdateWindow = user32.func('bool __stdcall UpdateWindow(void *hWnd)');
+  const SetWindowPos = user32.func(
+    'bool __stdcall SetWindowPos(void *hWnd, intptr_t hWndInsertAfter, int32 X, int32 Y, int32 cx, int32 cy, uint32 uFlags)',
+  );
+  const SetLayeredWindowAttributes = user32.func(
+    'bool __stdcall SetLayeredWindowAttributes(void *hWnd, uint32 crKey, uint8 bAlpha, uint32 dwFlags)',
+  );
+  const SetWindowDisplayAffinity = user32.func(
+    'bool __stdcall SetWindowDisplayAffinity(void *hWnd, uint32 dwAffinity)',
+  );
+
+  const CLASS_NAME = 'AnyDeskFocusOverlayClass';
+  let classRegistered = false;
+  let overlayHwnd: unknown = null;
+  let keepTopTimer: NodeJS.Timeout | null = null;
+
+  const ensureClass = () => {
+    if (classRegistered) return;
+    const hInst = GetModuleHandleW(null);
+    const hUser32 = GetModuleHandleW('user32.dll');
+    const defWndProc = hUser32 ? GetProcAddress(hUser32, 'DefWindowProcW') : null;
+    if (!defWndProc) {
+      throw new Error('Could not resolve Win32 DefWindowProcW.');
+    }
+    const atom = RegisterClassExW({
+      cbSize: koffi.sizeof(WNDCLASSEXW),
+      style: 0,
+      lpfnWndProc: defWndProc,
+      cbClsExtra: 0,
+      cbWndExtra: 0,
+      hInstance: hInst,
+      hIcon: null,
+      hCursor: null,
+      hbrBackground: GetStockObject(BLACK_BRUSH),
+      lpszMenuName: null,
+      lpszClassName: CLASS_NAME,
+      hIconSm: null,
+    });
+    if (!atom) {
+      throw new Error('Could not register Win32 Focus Mode overlay class.');
+    }
+    classRegistered = true;
   };
+
+  const hideAll = () => {
+    if (keepTopTimer) {
+      clearInterval(keepTopTimer);
+      keepTopTimer = null;
+    }
+    if (overlayHwnd) {
+      DestroyWindow(overlayHwnd);
+      overlayHwnd = null;
+    }
+  };
+
+  const showAll = () => {
+    hideAll();
+    ensureClass();
+
+    const hInst = GetModuleHandleW(null);
+    const vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const vw = Math.max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    const vh = Math.max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+    const exStyle = (WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE) >>> 0;
+    const style = WS_POPUP >>> 0;
+
+    const hwnd = CreateWindowExW(exStyle, CLASS_NAME, 'AnyDesk Focus Overlay', style, vx, vy, vw, vh, null, null, hInst, null);
+    if (!hwnd) {
+      throw new Error('Could not create Win32 Focus Mode overlay window.');
+    }
+
+    overlayHwnd = hwnd;
+    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+    if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+      hideAll();
+      throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
+    }
+
+    ShowWindow(hwnd, SW_SHOWNA);
+    UpdateWindow(hwnd);
+    SetWindowPos(hwnd, -1, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+      hideAll();
+      throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
+    }
+
+    keepTopTimer = setInterval(() => {
+      if (overlayHwnd) {
+        SetWindowPos(overlayHwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+    }, 500);
+  };
+
+  return { showAll, hideAll };
 }
 
 function createElectronOverlayController(): OverlayController {
   // Lazy-require electron so unit tests run cleanly in plain Node.js
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { BrowserWindow, screen } = require('electron') as typeof import('electron');
-  const setWin32Exclude = createWin32DisplayAffinitySetter();
   const overlays: Electron.BrowserWindow[] = [];
 
   const hideAll = () => {
@@ -78,34 +211,23 @@ function createElectronOverlayController(): OverlayController {
         },
       });
 
-      const applyProtection = (): boolean => {
-        win.setContentProtection(true);
-        return setWin32Exclude ? setWin32Exclude(win) : true;
-      };
-
       win.setBounds(display.bounds);
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       win.setIgnoreMouseEvents(true);
       win.setContentProtection(true);
       void win.loadURL(dataUrl);
-      win.once('ready-to-show', () => {
-        applyProtection();
-      });
-      win.on('show', () => {
-        applyProtection();
-      });
       win.showInactive();
       overlays.push(win);
-
-      if (!applyProtection()) {
-        hideAll();
-        throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
-      }
     }
   };
 
   return { showAll, hideAll };
+}
+
+function createPlatformOverlayController(): OverlayController {
+  if (process.platform === 'win32') return createWin32OverlayController();
+  return createElectronOverlayController();
 }
 
 function createWindowsInputBlocker(): InputBlocker {
@@ -400,7 +522,7 @@ export class FocusModeManager {
     overlay?: OverlayController,
     inputBlocker?: InputBlocker,
   ) {
-    this.overlay = overlay ?? createElectronOverlayController();
+    this.overlay = overlay ?? createPlatformOverlayController();
     this.inputBlocker = inputBlocker ?? createPlatformInputBlocker();
   }
 

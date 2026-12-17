@@ -12,6 +12,8 @@ export interface ScreenSourceInfo {
 
 contextBridge.exposeInMainWorld('agentApi', {
   listScreenSources: (): Promise<ScreenSourceInfo[]> => ipcRenderer.invoke('screen:list-sources'),
+  prepareDisplayCapture: (sourceId: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('screen:prepare-capture', sourceId),
   selectDisplay: (display: {
     displayId: string;
     bounds: { x: number; y: number; width: number; height: number };

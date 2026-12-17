@@ -14,7 +14,21 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
-async function captureDesktopStream(sourceId: string): Promise<MediaStream> {
+async function captureDesktopStream(sourceId: string, platform?: string): Promise<MediaStream> {
+  if (platform === 'win32' && typeof navigator.mediaDevices?.getDisplayMedia === 'function') {
+    try {
+      await window.agentApi.prepareDisplayCapture(sourceId);
+      return await navigator.mediaDevices.getDisplayMedia({
+        audio: false,
+        video: {
+          frameRate: { ideal: 60, max: 60 },
+        },
+      });
+    } catch {
+      // Fall back to chromeMediaSource desktop capture if getDisplayMedia fails
+    }
+  }
+
   const constraints = {
     audio: false,
     video: {
@@ -241,7 +255,7 @@ export const App: React.FC = () => {
       });
     }
 
-    const stream = await captureDesktopStream(selectedSourceId);
+    const stream = await captureDesktopStream(selectedSourceId, platformInfo?.platform);
     streamRef.current = stream;
 
     const cleanUrl = serverUrl.trim().replace(/\/$/, '');

@@ -12,6 +12,7 @@ export interface ScreenSourceInfo {
 
 export interface AgentBridgeApi {
   listScreenSources: () => Promise<ScreenSourceInfo[]>;
+  prepareDisplayCapture: (sourceId: string) => Promise<{ ok: boolean }>;
   selectDisplay: (display: {
     displayId: string;
     bounds: { x: number; y: number; width: number; height: number };
