@@ -12,10 +12,29 @@ export interface InputBlocker {
   disable(): void;
 }
 
+function createWin32DisplayAffinitySetter(): ((win: Electron.BrowserWindow) => boolean) | null {
+  if (process.platform !== 'win32') return null;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const koffi = require('koffi');
+  const user32 = koffi.load('user32.dll');
+  const SetWindowDisplayAffinity = user32.func(
+    'bool __stdcall SetWindowDisplayAffinity(uintptr_t hWnd, uint32 dwAffinity)',
+  );
+  const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+  return (win: Electron.BrowserWindow) => {
+    if (win.isDestroyed()) return false;
+    const handle = win.getNativeWindowHandle();
+    const hwnd = handle.byteLength >= 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
+    return Boolean(SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE));
+  };
+}
+
 function createElectronOverlayController(): OverlayController {
   // Lazy-require electron so unit tests run cleanly in plain Node.js
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { BrowserWindow, screen } = require('electron') as typeof import('electron');
+  const setWin32Exclude = createWin32DisplayAffinitySetter();
   const overlays: Electron.BrowserWindow[] = [];
 
   const hideAll = () => {
@@ -59,14 +78,30 @@ function createElectronOverlayController(): OverlayController {
         },
       });
 
+      const applyProtection = (): boolean => {
+        win.setContentProtection(true);
+        return setWin32Exclude ? setWin32Exclude(win) : true;
+      };
+
       win.setBounds(display.bounds);
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-      win.setContentProtection(true);
       win.setIgnoreMouseEvents(true);
+      win.setContentProtection(true);
       void win.loadURL(dataUrl);
+      win.once('ready-to-show', () => {
+        applyProtection();
+      });
+      win.on('show', () => {
+        applyProtection();
+      });
       win.showInactive();
       overlays.push(win);
+
+      if (!applyProtection()) {
+        hideAll();
+        throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
+      }
     }
   };
 

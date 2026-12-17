@@ -11,6 +11,11 @@ import { WindowManager } from './windowManager';
 
 const PANIC_SHORTCUT = 'CommandOrControl+Alt+Shift+X';
 
+if (process.platform === 'win32') {
+  // Windows.Graphics.Capture omits WDA_EXCLUDEFROMCAPTURE overlay windows instead of capturing them black
+  app.commandLine.appendSwitch('enable-features', 'AllowWgcScreenCapturer');
+}
+
 let windowManager: WindowManager;
 let inputDriver: InputDriver;
 let controlGuard: ControlGuard;
