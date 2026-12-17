@@ -12,7 +12,11 @@ export interface InputBlocker {
   disable(): void;
 }
 
+const FOCUS_OVERLAY_MESSAGE = 'Boss is working, do not touch me';
+
 function createWin32OverlayController(): OverlayController {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { screen } = require('electron') as typeof import('electron');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const koffi = require('koffi');
   const user32 = koffi.load('user32.dll');
@@ -20,10 +24,11 @@ function createWin32OverlayController(): OverlayController {
   const kernel32 = koffi.load('kernel32.dll');
 
   const BLACK_BRUSH = 4;
-  const SM_XVIRTUALSCREEN = 76;
-  const SM_YVIRTUALSCREEN = 77;
-  const SM_CXVIRTUALSCREEN = 78;
-  const SM_CYVIRTUALSCREEN = 79;
+  const TRANSPARENT = 1;
+  const WM_PAINT = 0x000f;
+  const DT_CENTER = 0x00000001;
+  const DT_VCENTER = 0x00000004;
+  const DT_SINGLELINE = 0x00000020;
 
   const WS_POPUP = 0x80000000;
   const WS_EX_TOPMOST = 0x00000008;
@@ -40,10 +45,30 @@ function createWin32OverlayController(): OverlayController {
   const SWP_SHOWWINDOW = 0x0040;
   const WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
+  const RECT = koffi.struct('FOCUS_RECT', {
+    left: 'int32',
+    top: 'int32',
+    right: 'int32',
+    bottom: 'int32',
+  });
+
+  const PAINTSTRUCT = koffi.struct('FOCUS_PAINTSTRUCT', {
+    hdc: 'void *',
+    fErase: 'int32',
+    rcPaint: RECT,
+    fRestore: 'int32',
+    fIncUpdate: 'int32',
+    rgbReserved: koffi.array('uint8', 32),
+  });
+
+  const WndProcProto = koffi.proto(
+    'intptr_t __stdcall FocusOverlayWndProc(void *hWnd, uint32 msg, uintptr_t wParam, intptr_t lParam)',
+  );
+
   const WNDCLASSEXW = koffi.struct('FOCUS_WNDCLASSEXW', {
     cbSize: 'uint32',
     style: 'uint32',
-    lpfnWndProc: 'void *',
+    lpfnWndProc: koffi.pointer(WndProcProto),
     cbClsExtra: 'int32',
     cbWndExtra: 'int32',
     hInstance: 'void *',
@@ -56,9 +81,17 @@ function createWin32OverlayController(): OverlayController {
   });
 
   const GetModuleHandleW = kernel32.func('void * __stdcall GetModuleHandleW(const char16 *lpModuleName)');
-  const GetProcAddress = kernel32.func('void * __stdcall GetProcAddress(void *hModule, const char *lpProcName)');
   const GetStockObject = gdi32.func('void * __stdcall GetStockObject(int32 i)');
-  const GetSystemMetrics = user32.func('int32 __stdcall GetSystemMetrics(int32 nIndex)');
+  const CreateFontW = gdi32.func(
+    'void * __stdcall CreateFontW(int32 cHeight, int32 cWidth, int32 cEscapement, int32 cOrientation, int32 cWeight, uint32 bItalic, uint32 bUnderline, uint32 bStrikeOut, uint32 iCharSet, uint32 iOutPrecision, uint32 iClipPrecision, uint32 iQuality, uint32 iPitchAndFamily, const char16 *pszFaceName)',
+  );
+  const SelectObject = gdi32.func('void * __stdcall SelectObject(void *hdc, void *h)');
+  const SetBkMode = gdi32.func('int32 __stdcall SetBkMode(void *hdc, int32 mode)');
+  const SetTextColor = gdi32.func('uint32 __stdcall SetTextColor(void *hdc, uint32 color)');
+
+  const DefWindowProcW = user32.func(
+    'intptr_t __stdcall DefWindowProcW(void *hWnd, uint32 msg, uintptr_t wParam, intptr_t lParam)',
+  );
   const RegisterClassExW = user32.func('uint16 __stdcall RegisterClassExW(FOCUS_WNDCLASSEXW *lpwcx)');
   const CreateWindowExW = user32.func(
     'void * __stdcall CreateWindowExW(uint32 dwExStyle, const char16 *lpClassName, const char16 *lpWindowName, uint32 dwStyle, int32 X, int32 Y, int32 nWidth, int32 nHeight, void *hWndParent, void *hMenu, void *hInstance, void *lpParam)',
@@ -66,6 +99,14 @@ function createWin32OverlayController(): OverlayController {
   const DestroyWindow = user32.func('bool __stdcall DestroyWindow(void *hWnd)');
   const ShowWindow = user32.func('bool __stdcall ShowWindow(void *hWnd, int32 nCmdShow)');
   const UpdateWindow = user32.func('bool __stdcall UpdateWindow(void *hWnd)');
+  const InvalidateRect = user32.func('bool __stdcall InvalidateRect(void *hWnd, void *lpRect, bool bErase)');
+  const BeginPaint = user32.func('void * __stdcall BeginPaint(void *hWnd, _Out_ FOCUS_PAINTSTRUCT *lpPaint)');
+  const EndPaint = user32.func('bool __stdcall EndPaint(void *hWnd, FOCUS_PAINTSTRUCT *lpPaint)');
+  const GetClientRect = user32.func('bool __stdcall GetClientRect(void *hWnd, _Out_ FOCUS_RECT *lpRect)');
+  const FillRect = user32.func('int32 __stdcall FillRect(void *hDC, FOCUS_RECT *lprc, void *hbr)');
+  const DrawTextW = user32.func(
+    'int32 __stdcall DrawTextW(void *hdc, const char16 *lpchText, int32 cchText, FOCUS_RECT *lprc, uint32 format)',
+  );
   const SetWindowPos = user32.func(
     'bool __stdcall SetWindowPos(void *hWnd, intptr_t hWndInsertAfter, int32 X, int32 Y, int32 cx, int32 cy, uint32 uFlags)',
   );
@@ -78,27 +119,47 @@ function createWin32OverlayController(): OverlayController {
 
   const CLASS_NAME = 'AnyDeskFocusOverlayClass';
   let classRegistered = false;
-  let overlayHwnd: unknown = null;
+  let wndProcCb: unknown = null;
+  let overlayFont: unknown = null;
+  const blackBrush = GetStockObject(BLACK_BRUSH);
+  const overlayHwnds: unknown[] = [];
   let keepTopTimer: NodeJS.Timeout | null = null;
 
   const ensureClass = () => {
     if (classRegistered) return;
     const hInst = GetModuleHandleW(null);
-    const hUser32 = GetModuleHandleW('user32.dll');
-    const defWndProc = hUser32 ? GetProcAddress(hUser32, 'DefWindowProcW') : null;
-    if (!defWndProc) {
-      throw new Error('Could not resolve Win32 DefWindowProcW.');
-    }
+    overlayFont = CreateFontW(-38, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, 'Segoe UI');
+
+    wndProcCb = koffi.register((hWnd: unknown, msg: number, wParam: number, lParam: number) => {
+      if (msg === WM_PAINT) {
+        const ps: Record<string, unknown> = {};
+        const hdc = BeginPaint(hWnd, ps);
+        if (hdc) {
+          const rc = { left: 0, top: 0, right: 0, bottom: 0 };
+          GetClientRect(hWnd, rc);
+          FillRect(hdc, rc, blackBrush);
+          SetBkMode(hdc, TRANSPARENT);
+          SetTextColor(hdc, 0x00f8fafc); // #f8fafc in BGR
+          const prevFont = overlayFont ? SelectObject(hdc, overlayFont) : null;
+          DrawTextW(hdc, FOCUS_OVERLAY_MESSAGE, -1, rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+          if (prevFont) SelectObject(hdc, prevFont);
+          EndPaint(hWnd, ps);
+        }
+        return 0;
+      }
+      return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }, koffi.pointer(WndProcProto));
+
     const atom = RegisterClassExW({
       cbSize: koffi.sizeof(WNDCLASSEXW),
-      style: 0,
-      lpfnWndProc: defWndProc,
+      style: 0x0003, // CS_HREDRAW | CS_VREDRAW
+      lpfnWndProc: wndProcCb,
       cbClsExtra: 0,
       cbWndExtra: 0,
       hInstance: hInst,
       hIcon: null,
       hCursor: null,
-      hbrBackground: GetStockObject(BLACK_BRUSH),
+      hbrBackground: blackBrush,
       lpszMenuName: null,
       lpszClassName: CLASS_NAME,
       hIconSm: null,
@@ -114,9 +175,11 @@ function createWin32OverlayController(): OverlayController {
       clearInterval(keepTopTimer);
       keepTopTimer = null;
     }
-    if (overlayHwnd) {
-      DestroyWindow(overlayHwnd);
-      overlayHwnd = null;
+    while (overlayHwnds.length > 0) {
+      const hwnd = overlayHwnds.pop();
+      if (hwnd) {
+        DestroyWindow(hwnd);
+      }
     }
   };
 
@@ -125,38 +188,51 @@ function createWin32OverlayController(): OverlayController {
     ensureClass();
 
     const hInst = GetModuleHandleW(null);
-    const vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    const vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    const vw = Math.max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
-    const vh = Math.max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
-
     const exStyle = (WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE) >>> 0;
     const style = WS_POPUP >>> 0;
 
-    const hwnd = CreateWindowExW(exStyle, CLASS_NAME, 'AnyDesk Focus Overlay', style, vx, vy, vw, vh, null, null, hInst, null);
-    if (!hwnd) {
-      throw new Error('Could not create Win32 Focus Mode overlay window.');
-    }
+    for (const display of screen.getAllDisplays()) {
+      const phys = screen.dipToScreenRect(null, display.bounds);
+      const hwnd = CreateWindowExW(
+        exStyle,
+        CLASS_NAME,
+        'AnyDesk Focus Overlay',
+        style,
+        phys.x,
+        phys.y,
+        Math.max(1, phys.width),
+        Math.max(1, phys.height),
+        null,
+        null,
+        hInst,
+        null,
+      );
+      if (!hwnd) {
+        hideAll();
+        throw new Error('Could not create Win32 Focus Mode overlay window.');
+      }
 
-    overlayHwnd = hwnd;
-    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-    if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
-      hideAll();
-      throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
-    }
+      overlayHwnds.push(hwnd);
+      SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+      if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+        hideAll();
+        throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
+      }
 
-    ShowWindow(hwnd, SW_SHOWNA);
-    UpdateWindow(hwnd);
-    SetWindowPos(hwnd, -1, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      ShowWindow(hwnd, SW_SHOWNA);
+      InvalidateRect(hwnd, null, true);
+      UpdateWindow(hwnd);
+      SetWindowPos(hwnd, -1, phys.x, phys.y, Math.max(1, phys.width), Math.max(1, phys.height), SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
-    if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
-      hideAll();
-      throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
+      if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) {
+        hideAll();
+        throw new Error('Focus Mode requires Windows 10 (version 2004+) or Windows 11.');
+      }
     }
 
     keepTopTimer = setInterval(() => {
-      if (overlayHwnd) {
-        SetWindowPos(overlayHwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      for (const hwnd of overlayHwnds) {
+        SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
       }
     }, 500);
   };
@@ -182,7 +258,7 @@ function createElectronOverlayController(): OverlayController {
   const showAll = () => {
     hideAll();
     const displays = screen.getAllDisplays();
-    const html = '<!doctype html><html><body style="margin:0;background:#000000;overflow:hidden;cursor:none;"></body></html>';
+    const html = `<!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#000000;color:#f8fafc;font-family:-apple-system,Segoe UI,sans-serif;font-size:28px;font-weight:600;overflow:hidden;cursor:none;user-select:none;">${FOCUS_OVERLAY_MESSAGE}</body></html>`;
     const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 
     for (const display of displays) {
