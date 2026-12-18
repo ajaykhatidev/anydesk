@@ -41,8 +41,9 @@ const SM_CXVIRTUALSCREEN = 78;
 const SM_CYVIRTUALSCREEN = 79;
 
 const WHEEL_DELTA = 120;
-const TRACKPAD_SCROLL_GAIN = 1.25;
-const MIN_WHEEL_UNIT_STEP = 6;
+const TRACKPAD_SCROLL_GAIN = 2.2;
+const MIN_WHEEL_UNIT_STEP = 30;
+const WHEEL_IDLE_RESET_MS = 140;
 export const REMOTE_INPUT_EXTRA_INFO = 0x414e5944;
 
 function createWin32Api(): Win32Api | null {
@@ -200,6 +201,7 @@ export class WindowsInputDriver implements InputDriver {
   private lastNormalized = { x: 0.5, y: 0.5 };
   private wheelRemainderY = 0;
   private wheelRemainderX = 0;
+  private lastWheelAt = 0;
   private cachedMetrics: {
     topLeftX: number;
     topLeftY: number;
@@ -306,10 +308,27 @@ export class WindowsInputDriver implements InputDriver {
 
   async scroll(deltaX: number, deltaY: number): Promise<void> {
     if (!this.win32) return;
+    const now = Date.now();
+    if (now - this.lastWheelAt > WHEEL_IDLE_RESET_MS) {
+      this.wheelRemainderY = 0;
+      this.wheelRemainderX = 0;
+    }
+    this.lastWheelAt = now;
+
+    // Suppress accidental diagonal cross-axis trackpad noise so vertical scroll never stalls
+    const absX = Math.abs(deltaX);
+    const absY = Math.abs(deltaY);
+    const effectiveY = absX > absY * 1.5 ? 0 : deltaY;
+    const effectiveX = absY > absX * 1.5 ? 0 : deltaX;
+
     // Browser deltaY > 0 scrolls down; Win32 MOUSEEVENTF_WHEEL negative scrolls down.
-    // Accumulate gentle deltas until at least MIN_WHEEL_UNIT_STEP to prevent micro-tick smooth-scroll jitter.
-    if (deltaY !== 0) {
-      const scaledY = (-deltaY * TRACKPAD_SCROLL_GAIN * WHEEL_DELTA) / 100 + this.wheelRemainderY;
+    // Flush crisp quarter-notch+ steps (MIN_WHEEL_UNIT_STEP = 30) and reset on direction flip to stop tail creep.
+    if (effectiveY !== 0) {
+      const deltaUnitsY = (-effectiveY * TRACKPAD_SCROLL_GAIN * WHEEL_DELTA) / 100;
+      if (this.wheelRemainderY !== 0 && Math.sign(this.wheelRemainderY) !== Math.sign(deltaUnitsY)) {
+        this.wheelRemainderY = 0;
+      }
+      const scaledY = deltaUnitsY + this.wheelRemainderY;
       if (Math.abs(scaledY) >= MIN_WHEEL_UNIT_STEP) {
         const wheelAmount = Math.trunc(scaledY);
         this.wheelRemainderY = scaledY - wheelAmount;
@@ -319,8 +338,12 @@ export class WindowsInputDriver implements InputDriver {
       }
     }
 
-    if (deltaX !== 0) {
-      const scaledX = (deltaX * TRACKPAD_SCROLL_GAIN * WHEEL_DELTA) / 100 + this.wheelRemainderX;
+    if (effectiveX !== 0) {
+      const deltaUnitsX = (effectiveX * TRACKPAD_SCROLL_GAIN * WHEEL_DELTA) / 100;
+      if (this.wheelRemainderX !== 0 && Math.sign(this.wheelRemainderX) !== Math.sign(deltaUnitsX)) {
+        this.wheelRemainderX = 0;
+      }
+      const scaledX = deltaUnitsX + this.wheelRemainderX;
       if (Math.abs(scaledX) >= MIN_WHEEL_UNIT_STEP) {
         const hWheelAmount = Math.trunc(scaledX);
         this.wheelRemainderX = scaledX - hWheelAmount;

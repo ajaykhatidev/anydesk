@@ -311,6 +311,19 @@ public static class VddCcdDetacher {
   } catch {
     Write-Warning "Could not detach initial VDD monitor cleanly: $_"
   }
+
+  # Allow Windows Defender Firewall inbound UDP/TCP for direct LAN WebRTC P2P connections
+  try {
+    $appRoot = Split-Path (Split-Path $vddDir -Parent) -Parent
+    $agentExe = Join-Path $appRoot 'AnyDesk Desktop Agent.exe'
+    if (Test-Path $agentExe) {
+      netsh advfirewall firewall delete rule name="AnyDesk Desktop Agent P2P" 2>$null | Out-Null
+      netsh advfirewall firewall add rule name="AnyDesk Desktop Agent P2P" dir=in action=allow program="$agentExe" enable=yes profile=any | Out-Null
+      Write-Host "Registered Windows Firewall P2P rule for $agentExe."
+    }
+  } catch {
+    Write-Warning "Could not register Windows Firewall P2P rule: $_"
+  }
 } finally {
   Stop-Transcript | Out-Null
 }

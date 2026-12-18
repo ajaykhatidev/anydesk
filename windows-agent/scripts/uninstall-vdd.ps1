@@ -57,7 +57,8 @@ try {
     pnputil /delete-driver $oemInf /uninstall /force | Out-Null
   }
 
-  # 4. Remove configuration directory created by VDD
+  # 4. Remove configuration directory created by VDD & P2P firewall rule
+  netsh advfirewall firewall delete rule name="AnyDesk Desktop Agent P2P" 2>$null | Out-Null
   if (Test-Path 'C:\VirtualDisplayDriver') {
     Remove-Item -Path 'C:\VirtualDisplayDriver' -Recurse -Force -ErrorAction SilentlyContinue
   }
