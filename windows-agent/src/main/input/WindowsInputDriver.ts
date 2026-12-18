@@ -41,6 +41,7 @@ const SM_CXVIRTUALSCREEN = 78;
 const SM_CYVIRTUALSCREEN = 79;
 
 const WHEEL_DELTA = 120;
+const TRACKPAD_SCROLL_GAIN = 1.5;
 export const REMOTE_INPUT_EXTRA_INFO = 0x414e5944;
 
 function createWin32Api(): Win32Api | null {
@@ -196,6 +197,8 @@ export class WindowsInputDriver implements InputDriver {
   private readonly pressedButtons = new Set<MouseButton>();
   private readonly win32: Win32Api | null;
   private lastNormalized = { x: 0.5, y: 0.5 };
+  private wheelRemainderY = 0;
+  private wheelRemainderX = 0;
   private cachedMetrics: {
     topLeftX: number;
     topLeftY: number;
@@ -303,17 +306,27 @@ export class WindowsInputDriver implements InputDriver {
   async scroll(deltaX: number, deltaY: number): Promise<void> {
     if (!this.win32) return;
     // Browser deltaY > 0 scrolls down; Win32 MOUSEEVENTF_WHEEL negative scrolls down.
-    if (Math.abs(deltaY) > 0) {
-      const wheelAmount = Math.round((-deltaY / 100) * WHEEL_DELTA);
+    // Accumulate sub-unit fractional deltas so gentle Mac trackpad swipes never truncate to zero.
+    if (deltaY !== 0) {
+      const scaledY = (-deltaY * TRACKPAD_SCROLL_GAIN * WHEEL_DELTA) / 100 + this.wheelRemainderY;
+      const wheelAmount = Math.trunc(scaledY);
+      this.wheelRemainderY = scaledY - wheelAmount;
       if (wheelAmount !== 0) {
         this.win32.sendMouseInput(0, 0, wheelAmount >>> 0, MOUSEEVENTF_WHEEL);
       }
+    } else {
+      this.wheelRemainderY = 0;
     }
-    if (Math.abs(deltaX) > 0) {
-      const hWheelAmount = Math.round((deltaX / 100) * WHEEL_DELTA);
+
+    if (deltaX !== 0) {
+      const scaledX = (deltaX * TRACKPAD_SCROLL_GAIN * WHEEL_DELTA) / 100 + this.wheelRemainderX;
+      const hWheelAmount = Math.trunc(scaledX);
+      this.wheelRemainderX = scaledX - hWheelAmount;
       if (hWheelAmount !== 0) {
         this.win32.sendMouseInput(0, 0, hWheelAmount >>> 0, MOUSEEVENTF_HWHEEL);
       }
+    } else {
+      this.wheelRemainderX = 0;
     }
   }
 

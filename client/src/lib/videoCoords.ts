@@ -77,8 +77,10 @@ export function normalizeWheelDeltas(
 ): { deltaX: number; deltaY: number } {
   // 0 = DOM_DELTA_PIXEL, 1 = DOM_DELTA_LINE, 2 = DOM_DELTA_PAGE
   const multiplier = deltaMode === 1 ? 32 : deltaMode === 2 ? 400 : 1;
+  const scaledX = Math.round(deltaX * multiplier * 100) / 100;
+  const scaledY = Math.round(deltaY * multiplier * 100) / 100;
   return {
-    deltaX: Math.round(deltaX * multiplier),
-    deltaY: Math.round(deltaY * multiplier),
+    deltaX: scaledX === 0 ? 0 : scaledX,
+    deltaY: scaledY === 0 ? 0 : scaledY,
   };
 }

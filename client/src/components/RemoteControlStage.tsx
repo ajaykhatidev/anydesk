@@ -63,6 +63,13 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const dragDepthRef = useRef(0);
+  const isControllerActiveRef = useRef(isControllerActive);
+  const onSendInputRef = useRef(onSendInput);
+
+  useEffect(() => {
+    isControllerActiveRef.current = isControllerActive;
+    onSendInputRef.current = onSendInput;
+  }, [isControllerActive, onSendInput]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -135,17 +142,25 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
     onSendInput({ type: 'mouse_up', button, x: pt.x, y: pt.y });
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!isControllerActive) return;
-    e.preventDefault();
-    const normalized = normalizeWheelDeltas(e.deltaX, e.deltaY, e.deltaMode);
-    if (normalized.deltaX === 0 && normalized.deltaY === 0) return;
-    onSendInput({
-      type: 'mouse_wheel',
-      deltaX: normalized.deltaX,
-      deltaY: normalized.deltaY,
-    });
-  };
+  // Native non-passive wheel listener so e.preventDefault() stops Mac trackpad page scroll/bounce
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      if (!isControllerActiveRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const normalized = normalizeWheelDeltas(e.deltaX, e.deltaY, e.deltaMode);
+      if (normalized.deltaX === 0 && normalized.deltaY === 0) return;
+      onSendInputRef.current({
+        type: 'mouse_wheel',
+        deltaX: normalized.deltaX,
+        deltaY: normalized.deltaY,
+      });
+    };
+    stage.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!isControllerActive) return;
@@ -533,7 +548,6 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onDragEnter={handleDragEnter}
@@ -552,6 +566,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
           borderRadius: 12,
           border: isControllerActive ? '2px solid #10b981' : '1px solid #1f2937',
           overflow: 'hidden',
+          overscrollBehavior: 'none',
           outline: 'none',
           display: 'flex',
           alignItems: 'center',

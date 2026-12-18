@@ -28,7 +28,8 @@ export interface ControllerPeerCallbacks {
   onTransportRouteChange?: (route: TransportRoute) => void;
 }
 
-const MOUSE_MOVE_INTERVAL_MS = 8; // ~125Hz low-latency cursor & scroll batching
+const MOUSE_MOVE_INTERVAL_MS = 8; // ~125Hz low-latency cursor batching
+const WHEEL_BATCH_INTERVAL_MS = 16; // ~60Hz aligned trackpad scroll batching
 const RELAY_ICE_DELAY_MS = 450;
 const MAX_UNRELIABLE_BUFFER_BYTES = 16 * 1024;
 const FILE_HIGH_WATER_BYTES = 512 * 1024;
@@ -256,7 +257,7 @@ export class ControllerPeer {
     const now = performance.now();
     const elapsed = now - this.lastWheelSentAt;
 
-    if (elapsed >= MOUSE_MOVE_INTERVAL_MS && !this.queuedWheel) {
+    if (elapsed >= WHEEL_BATCH_INTERVAL_MS && !this.queuedWheel) {
       this.flushWheel(deltaX, deltaY, now);
       return;
     }
@@ -276,14 +277,13 @@ export class ControllerPeer {
           this.queuedWheel = null;
           this.flushWheel(next.deltaX, next.deltaY, performance.now());
         }
-      }, Math.max(0, MOUSE_MOVE_INTERVAL_MS - elapsed));
+      }, Math.max(0, WHEEL_BATCH_INTERVAL_MS - elapsed));
     }
   }
 
   private flushWheel(deltaX: number, deltaY: number, now: number): void {
-    const channel = this.unreliableChannel ?? this.reliableChannel;
+    const channel = this.reliableChannel ?? this.unreliableChannel;
     if (!channel || channel.readyState !== 'open') return;
-    if (channel.bufferedAmount > MAX_UNRELIABLE_BUFFER_BYTES) return;
     if (deltaX === 0 && deltaY === 0) return;
     this.lastWheelSentAt = now;
     channel.send(JSON.stringify({ type: 'mouse_wheel', deltaX, deltaY } satisfies RemoteInputEvent));

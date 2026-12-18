@@ -266,3 +266,28 @@ test('isVirtualAdapterPath detects virtual CCD adapter paths without false posit
   assert.equal(isVirtualAdapterPath('\\\\?\\ROOT#MTTVDD#0000#{1ca05180-a699-450a-9a0c-de4fbe3ddd89}'), true);
   assert.equal(isVirtualAdapterPath('\\\\?\\PCI#VEN_8086&DEV_9B41&SUBSYS_09EC1028&REV_02#3&11583659&0&10'), false);
 });
+
+test('WindowsInputDriver accumulates gentle fractional scroll deltas accurately', async () => {
+  const wheelCalls: Array<{ mouseData: number; dwFlags: number }> = [];
+  const driver = new WindowsInputDriver((pt) => pt, {
+    sendMouseInput: (_dx, _dy, mouseData, dwFlags) => wheelCalls.push({ mouseData, dwFlags }),
+    sendKeyInput: () => undefined,
+    getVirtualScreen: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
+  });
+
+  // Two tiny 0.4px deltas -> -0.72 each = -1.44 total -> accumulates across calls cleanly
+  await driver.scroll(0, 0.4);
+  await driver.scroll(0, 0.4);
+  assert.deepEqual(
+    wheelCalls.map((c) => c.mouseData | 0),
+    [-1],
+  );
+
+  // Standard 100px scroll with 1.5x gain => -180 Win32 wheel units
+  wheelCalls.length = 0;
+  await driver.scroll(0, 100);
+  assert.deepEqual(
+    wheelCalls.map((c) => c.mouseData | 0),
+    [-180],
+  );
+});

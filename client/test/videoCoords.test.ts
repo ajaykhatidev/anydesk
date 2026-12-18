@@ -32,9 +32,11 @@ test('computeRenderedVideoRect removes top/bottom letterbox bars accurately', ()
   assert.equal(centerClick.y, 0.5);
 });
 
-test('normalizeWheelDeltas scales line and page scroll modes', () => {
+test('normalizeWheelDeltas scales line and page scroll modes and preserves gentle deltas', () => {
   assert.deepEqual(normalizeWheelDeltas(0, 3, 1), { deltaX: 0, deltaY: 96 });
   assert.deepEqual(normalizeWheelDeltas(0, -1, 2), { deltaX: 0, deltaY: -400 });
+  assert.deepEqual(normalizeWheelDeltas(0, 0.4, 0), { deltaX: 0, deltaY: 0.4 });
+  assert.deepEqual(normalizeWheelDeltas(-0, 0, 0), { deltaX: 0, deltaY: 0 });
 });
 
 test('translateKeyForWindows maps Mac Cmd to Ctrl when enabled', () => {
