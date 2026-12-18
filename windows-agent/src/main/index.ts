@@ -18,6 +18,8 @@ if (process.platform === 'win32') {
   // Windows.Graphics.Capture omits WDA_EXCLUDEFROMCAPTURE overlay windows instead of capturing them black
   app.commandLine.appendSwitch('enable-features', 'AllowWgcScreenCapturer');
 }
+// Expose real LAN IP ICE candidates instead of .local mDNS so same-Wi-Fi Direct P2P succeeds reliably
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 
 let windowManager: WindowManager;
 let inputDriver: InputDriver;

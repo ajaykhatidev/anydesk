@@ -26,11 +26,12 @@ export interface ControllerPeerCallbacks {
   onDataChannelStateChange: (ready: boolean) => void;
   onFileChannelStateChange?: (ready: boolean) => void;
   onTransportRouteChange?: (route: TransportRoute) => void;
+  onVideoStats?: (stats: { fps: number; bitrateKbps: number }) => void;
 }
 
 const MOUSE_MOVE_INTERVAL_MS = 8; // ~125Hz low-latency cursor batching
 const WHEEL_BATCH_INTERVAL_MS = 16; // ~60Hz aligned trackpad scroll batching
-const RELAY_ICE_DELAY_MS = 450;
+const RELAY_ICE_DELAY_MS = 1500;
 const MAX_UNRELIABLE_BUFFER_BYTES = 16 * 1024;
 const FILE_HIGH_WATER_BYTES = 512 * 1024;
 const FILE_LOW_WATER_BYTES = 128 * 1024;
@@ -50,6 +51,9 @@ export class ControllerPeer {
   >();
   private pendingCandidates: IceCandidateData[] = [];
   private readonly pendingTimers = new Set<number>();
+  private statsInterval: number | null = null;
+  private lastBytesReceived = 0;
+  private lastStatsTimestamp = 0;
   private destroyed = false;
   private lastReportedRoute: TransportRoute = 'unknown';
   private lastMoveSentAt = 0;
@@ -108,7 +112,14 @@ export class ControllerPeer {
         this.refreshTransportRoute();
         this.scheduleDeferred(1500, () => this.refreshTransportRoute());
         this.scheduleDeferred(4000, () => this.refreshTransportRoute());
+        if (this.statsInterval === null) {
+          this.statsInterval = window.setInterval(() => this.refreshTransportRoute(), 2000);
+        }
       } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+        if (this.statsInterval !== null) {
+          window.clearInterval(this.statsInterval);
+          this.statsInterval = null;
+        }
         this.lastReportedRoute = 'unknown';
         this.callbacks.onTransportRouteChange?.('unknown');
       }
@@ -198,6 +209,31 @@ export class ControllerPeer {
         const route = classifyIceStats(stats.values());
         this.lastReportedRoute = route;
         this.callbacks.onTransportRouteChange?.(route);
+
+        for (const report of stats.values()) {
+          if (report.type === 'inbound-rtp' && (report as { kind?: string }).kind === 'video') {
+            const inbound = report as {
+              framesPerSecond?: number;
+              bytesReceived?: number;
+              timestamp?: number;
+            };
+            const fps = Math.round(inbound.framesPerSecond ?? 0);
+            let bitrateKbps = 0;
+            if (typeof inbound.bytesReceived === 'number' && typeof inbound.timestamp === 'number') {
+              if (this.lastStatsTimestamp > 0 && inbound.timestamp > this.lastStatsTimestamp) {
+                const deltaBytes = inbound.bytesReceived - this.lastBytesReceived;
+                const deltaSec = (inbound.timestamp - this.lastStatsTimestamp) / 1000;
+                if (deltaBytes >= 0 && deltaSec > 0) {
+                  bitrateKbps = Math.round((deltaBytes * 8) / 1000 / deltaSec);
+                }
+              }
+              this.lastBytesReceived = inbound.bytesReceived;
+              this.lastStatsTimestamp = inbound.timestamp;
+            }
+            this.callbacks.onVideoStats?.({ fps, bitrateKbps });
+            break;
+          }
+        }
       })
       .catch(() => undefined);
   }
@@ -282,7 +318,8 @@ export class ControllerPeer {
   }
 
   private flushWheel(deltaX: number, deltaY: number, now: number): void {
-    const channel = this.reliableChannel ?? this.unreliableChannel;
+    const channel =
+      this.reliableChannel?.readyState === 'open' ? this.reliableChannel : this.unreliableChannel;
     if (!channel || channel.readyState !== 'open') return;
     if (deltaX === 0 && deltaY === 0) return;
     this.lastWheelSentAt = now;
@@ -401,6 +438,10 @@ export class ControllerPeer {
 
   destroy(): void {
     this.destroyed = true;
+    if (this.statsInterval !== null) {
+      window.clearInterval(this.statsInterval);
+      this.statsInterval = null;
+    }
     for (const timer of this.pendingTimers) {
       window.clearTimeout(timer);
     }

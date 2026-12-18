@@ -58,8 +58,6 @@ export class AgentPeer {
       }
     }
 
-    this.preferHardwareVideoCodec();
-
     this.unreliableChannel = this.pc.createDataChannel(DATA_CHANNEL_UNRELIABLE, {
       ordered: false,
       maxRetransmits: 0,
@@ -88,7 +86,7 @@ export class AgentPeer {
         });
       };
 
-      // Give local Wi-Fi / direct P2P candidates 450ms head start before sending TURN relay candidates
+      // Give local Wi-Fi / direct P2P candidates 1.5s head start before sending TURN relay candidates
       const isRelay = event.candidate.type === 'relay' || Boolean(event.candidate.candidate?.includes(' typ relay'));
       if (isRelay) {
         const timer = window.setTimeout(() => {
@@ -96,7 +94,7 @@ export class AgentPeer {
           if (!this.destroyed && this.activeRoute !== 'direct') {
             emitCandidate();
           }
-        }, 450);
+        }, 1500);
         this.pendingTimers.add(timer);
       } else {
         emitCandidate();
@@ -106,6 +104,15 @@ export class AgentPeer {
     this.pc.onconnectionstatechange = () => {
       if (this.pc.connectionState === 'connected') {
         void this.adaptBitrateForRoute();
+        for (const delayMs of [1500, 4000]) {
+          const timer = window.setTimeout(() => {
+            this.pendingTimers.delete(timer);
+            if (!this.destroyed && this.pc.connectionState === 'connected') {
+              void this.adaptBitrateForRoute();
+            }
+          }, delayMs);
+          this.pendingTimers.add(timer);
+        }
       }
       this.opts.onConnectionStateChange?.(this.pc.connectionState);
     };
@@ -220,20 +227,6 @@ export class AgentPeer {
     };
   }
 
-  private preferHardwareVideoCodec(): void {
-    try {
-      const capabilities = RTCRtpSender.getCapabilities?.('video');
-      if (!capabilities?.codecs?.length) return;
-      const h264Codecs = capabilities.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/h264');
-      if (h264Codecs.length === 0) return;
-      const otherCodecs = capabilities.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/h264');
-      const transceiver = this.pc.getTransceivers().find((t) => t.sender === this.videoSender);
-      transceiver?.setCodecPreferences?.([...h264Codecs, ...otherCodecs]);
-    } catch {
-      // Ignore if Chromium version does not support setCodecPreferences
-    }
-  }
-
   private async adaptBitrateForRoute(): Promise<void> {
     try {
       const stats = await this.pc.getStats();
@@ -249,12 +242,12 @@ export class AgentPeer {
     const isRelay = this.activeRoute === 'relay';
     try {
       const params = this.videoSender.getParameters();
-      params.degradationPreference = 'maintain-framerate';
+      params.degradationPreference = isRelay ? 'balanced' : 'maintain-framerate';
       if (Array.isArray(params.encodings) && params.encodings.length > 0) {
         params.encodings[0] = {
           ...params.encodings[0],
           maxFramerate: 60,
-          maxBitrate: isRelay ? 5_000_000 : 8_000_000,
+          maxBitrate: isRelay ? 3_000_000 : 6_000_000,
         };
       }
       await this.videoSender.setParameters(params);
@@ -303,7 +296,7 @@ export class AgentPeer {
           return;
         }
         void this.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => undefined);
-      }, 450);
+      }, 1500);
       this.pendingTimers.add(timer);
       return;
     }

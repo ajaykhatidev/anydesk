@@ -38,6 +38,7 @@ interface ScreenSlotState {
   stream: MediaStream | null;
   connectionState: RTCPeerConnectionState | 'new';
   transportRoute: TransportRoute;
+  videoStats?: { fps: number; bitrateKbps: number };
   dataChannelReady: boolean;
   fileChannelReady: boolean;
   displayBlackout: boolean;
@@ -239,6 +240,7 @@ export const App: React.FC = () => {
         onDataChannelStateChange: (ready) => updateSlot(slotId, (s) => ({ ...s, dataChannelReady: ready })),
         onFileChannelStateChange: (ready) => updateSlot(slotId, (s) => ({ ...s, fileChannelReady: ready })),
         onTransportRouteChange: (route) => updateSlot(slotId, (s) => ({ ...s, transportRoute: route })),
+        onVideoStats: (videoStats) => updateSlot(slotId, (s) => ({ ...s, videoStats })),
       });
       conn.peer = peer;
 
@@ -905,6 +907,7 @@ export const App: React.FC = () => {
             fileChannelReady={activeStageSlot.fileChannelReady}
             connectionState={activeStageSlot.connectionState}
             transportRoute={activeStageSlot.transportRoute}
+            videoStats={activeStageSlot.videoStats}
             hasTurnConfigured={hasTurnConfigured}
             hostPlatform={activeStageSlot.room?.agent?.platform}
             onRequestControl={() => handleRequestControl(activeStageSlot.slotId)}

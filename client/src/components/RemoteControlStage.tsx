@@ -12,6 +12,7 @@ interface RemoteControlStageProps {
   fileChannelReady: boolean;
   connectionState: RTCPeerConnectionState | 'new';
   transportRoute?: TransportRoute;
+  videoStats?: { fps: number; bitrateKbps: number };
   hasTurnConfigured: boolean;
   hostPlatform?: string;
   onRequestControl: () => void;
@@ -37,6 +38,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
   fileChannelReady,
   connectionState,
   transportRoute = 'unknown',
+  videoStats,
   hasTurnConfigured,
   hostPlatform,
   onRequestControl,
@@ -365,6 +367,9 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
               ? transportRoute === 'direct'
                 ? ' (Direct P2P · 0 TURN)'
                 : ' (TURN Relay · 60fps)'
+              : ''}
+            {videoStats && videoStats.fps > 0
+              ? ` · ${videoStats.fps} fps (${(videoStats.bitrateKbps / 1000).toFixed(1)} Mbps)`
               : ''}{' '}
             · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'} · TURN:{' '}
             {hasTurnConfigured ? 'Configured' : 'Off'}
@@ -597,7 +602,23 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
         )}
 
         {isFullscreen && !showFullscreenToolbar && (
-          <div style={{ position: 'absolute', top: 12, right: 12, zIndex: 20, display: 'flex', gap: 6 }}>
+          <div style={{ position: 'absolute', top: 12, right: 12, zIndex: 20, display: 'flex', gap: 6, alignItems: 'center' }}>
+            {connectionState === 'connected' && (
+              <span
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  border: '1px solid #374151',
+                  background: 'rgba(17, 24, 39, 0.85)',
+                  color: transportRoute === 'direct' ? '#6ee7b7' : '#fcd34d',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                {transportRoute === 'direct' ? 'P2P' : 'TURN'}
+                {videoStats && videoStats.fps > 0 ? ` · ${videoStats.fps} fps` : ''}
+              </span>
+            )}
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}

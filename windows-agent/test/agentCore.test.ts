@@ -275,19 +275,19 @@ test('WindowsInputDriver accumulates gentle fractional scroll deltas accurately'
     getVirtualScreen: () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
   });
 
-  // Two tiny 0.4px deltas -> -0.72 each = -1.44 total -> accumulates across calls cleanly
-  await driver.scroll(0, 0.4);
-  await driver.scroll(0, 0.4);
+  // Two gentle 2.5px deltas -> -3.75 each = -7.5 total -> flushes -7 once >= 6 step threshold
+  await driver.scroll(0, 2.5);
+  await driver.scroll(0, 2.5);
   assert.deepEqual(
     wheelCalls.map((c) => c.mouseData | 0),
-    [-1],
+    [-7],
   );
 
-  // Standard 100px scroll with 1.5x gain => -180 Win32 wheel units
+  // Standard 100px scroll with 1.25x gain (plus -0.5 remainder) => -150 Win32 wheel units
   wheelCalls.length = 0;
   await driver.scroll(0, 100);
   assert.deepEqual(
     wheelCalls.map((c) => c.mouseData | 0),
-    [-180],
+    [-150],
   );
 });
