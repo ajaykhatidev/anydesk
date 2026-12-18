@@ -349,7 +349,7 @@ export const RemoteControlStage: React.FC<RemoteControlStageProps> = ({
             {connectionState === 'connected' && transportRoute !== 'unknown'
               ? transportRoute === 'direct'
                 ? ' (Direct P2P · 0 TURN)'
-                : ' (TURN Relay · Data Saver)'
+                : ' (TURN Relay · 60fps)'
               : ''}{' '}
             · Input Channel: {dataChannelReady ? 'Ready' : 'Connecting'} · TURN:{' '}
             {hasTurnConfigured ? 'Configured' : 'Off'}

@@ -42,19 +42,23 @@ export class AgentPeer {
   private fileQueue: Promise<void> = Promise.resolve();
   private videoSender: RTCRtpSender | null = null;
   private activeRoute: TransportRoute = 'unknown';
+  private readonly pendingTimers = new Set<number>();
+  private destroyed = false;
 
   constructor(private readonly opts: AgentPeerOptions) {
     this.pc = new RTCPeerConnection({ iceServers: opts.iceServers });
 
     for (const track of opts.stream.getTracks()) {
       if (track.kind === 'video') {
-        track.contentHint = 'detail';
+        track.contentHint = 'motion';
       }
       const sender = this.pc.addTrack(track, opts.stream);
       if (track.kind === 'video') {
         this.videoSender = sender;
       }
     }
+
+    this.preferHardwareVideoCodec();
 
     this.unreliableChannel = this.pc.createDataChannel(DATA_CHANNEL_UNRELIABLE, {
       ordered: false,
@@ -73,12 +77,29 @@ export class AgentPeer {
     this.bindFileChannel(this.fileChannel);
 
     this.pc.onicecandidate = (event) => {
-      if (event.candidate) {
+      if (!event.candidate) return;
+      const json = event.candidate.toJSON();
+      const emitCandidate = () => {
+        if (this.destroyed) return;
         this.opts.socket.emit('webrtc-ice', {
           meetId: this.opts.meetId,
           targetId: this.opts.controllerSocketId,
-          candidate: event.candidate.toJSON(),
+          candidate: json,
         });
+      };
+
+      // Give local Wi-Fi / direct P2P candidates 450ms head start before sending TURN relay candidates
+      const isRelay = event.candidate.type === 'relay' || Boolean(event.candidate.candidate?.includes(' typ relay'));
+      if (isRelay) {
+        const timer = window.setTimeout(() => {
+          this.pendingTimers.delete(timer);
+          if (!this.destroyed && this.activeRoute !== 'direct') {
+            emitCandidate();
+          }
+        }, 450);
+        this.pendingTimers.add(timer);
+      } else {
+        emitCandidate();
       }
     };
 
@@ -199,6 +220,20 @@ export class AgentPeer {
     };
   }
 
+  private preferHardwareVideoCodec(): void {
+    try {
+      const capabilities = RTCRtpSender.getCapabilities?.('video');
+      if (!capabilities?.codecs?.length) return;
+      const h264Codecs = capabilities.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/h264');
+      if (h264Codecs.length === 0) return;
+      const otherCodecs = capabilities.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/h264');
+      const transceiver = this.pc.getTransceivers().find((t) => t.sender === this.videoSender);
+      transceiver?.setCodecPreferences?.([...h264Codecs, ...otherCodecs]);
+    } catch {
+      // Ignore if Chromium version does not support setCodecPreferences
+    }
+  }
+
   private async adaptBitrateForRoute(): Promise<void> {
     try {
       const stats = await this.pc.getStats();
@@ -214,12 +249,12 @@ export class AgentPeer {
     const isRelay = this.activeRoute === 'relay';
     try {
       const params = this.videoSender.getParameters();
-      params.degradationPreference = isRelay ? 'maintain-resolution' : 'maintain-framerate';
+      params.degradationPreference = 'maintain-framerate';
       if (Array.isArray(params.encodings) && params.encodings.length > 0) {
         params.encodings[0] = {
           ...params.encodings[0],
-          maxFramerate: isRelay ? 24 : 60,
-          maxBitrate: isRelay ? 1_500_000 : 6_000_000,
+          maxFramerate: 60,
+          maxBitrate: isRelay ? 5_000_000 : 8_000_000,
         };
       }
       await this.videoSender.setParameters(params);
@@ -240,7 +275,7 @@ export class AgentPeer {
   }
 
   async replaceVideoTrack(track: MediaStreamTrack): Promise<void> {
-    track.contentHint = 'detail';
+    track.contentHint = 'motion';
     if (this.videoSender) {
       await this.videoSender.replaceTrack(track);
       await this.tuneVideoSender();
@@ -258,6 +293,20 @@ export class AgentPeer {
   }
 
   async addIceCandidate(candidate: IceCandidateData): Promise<void> {
+    const isRelay = Boolean(candidate.candidate?.includes(' typ relay'));
+    if (isRelay) {
+      const timer = window.setTimeout(() => {
+        this.pendingTimers.delete(timer);
+        if (this.destroyed || this.activeRoute === 'direct') return;
+        if (!this.pc.remoteDescription) {
+          this.pendingCandidates.push(candidate);
+          return;
+        }
+        void this.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => undefined);
+      }, 450);
+      this.pendingTimers.add(timer);
+      return;
+    }
     if (!this.pc.remoteDescription) {
       this.pendingCandidates.push(candidate);
       return;
@@ -266,6 +315,11 @@ export class AgentPeer {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    for (const timer of this.pendingTimers) {
+      window.clearTimeout(timer);
+    }
+    this.pendingTimers.clear();
     this.opts.onInput(this.opts.controllerSocketId, { type: 'release_all_keys' });
     this.unreliableChannel.close();
     this.reliableChannel.close();
