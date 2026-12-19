@@ -424,7 +424,7 @@ export const App: React.FC = () => {
             {platformInfo?.platform === 'darwin' ? 'Quartz CGEvent' : 'Win32 SendInput'}:{' '}
             {platformInfo?.nativeInputActive ? 'Active' : 'Dry-Run'} · Kill Switch:{' '}
             {platformInfo?.panicShortcut ?? 'Ctrl+Alt+Shift+X'}
-            {platformInfo?.platform === 'win32' && (
+            {(platformInfo?.platform === 'win32' || platformInfo?.platform === 'darwin') && (
               <>
                 {' · '}Virtual Display:{' '}
                 <strong style={{ color: platformInfo.virtualDisplay.available ? '#4ade80' : '#fbbf24' }}>

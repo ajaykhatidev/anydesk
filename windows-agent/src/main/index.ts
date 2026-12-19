@@ -172,7 +172,7 @@ async function applyFocusModeToggle(enabled: boolean): Promise<{
 }> {
   const wasVirtual = focusMode.isVirtualDisplayActive;
   const previousPrimaryId = String(screen.getPrimaryDisplay().id);
-  const res = focusMode.setEnabled(enabled);
+  const res = await focusMode.setEnabledAsync(enabled);
 
   if (enabled && res.ok && focusMode.isVirtualDisplayActive) {
     await switchCaptureToPrimaryDisplay(previousPrimaryId);

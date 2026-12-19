@@ -1,6 +1,7 @@
 import { REMOTE_INPUT_USER_DATA } from './input/MacInputDriver';
 import { REMOTE_INPUT_EXTRA_INFO } from './input/WindowsInputDriver';
 import {
+  createMacVirtualDisplayController,
   createNoopVirtualDisplayController,
   createWin32VirtualDisplayController,
   type VirtualDisplayController,
@@ -619,7 +620,10 @@ function createElectronOverlayController(): OverlayController {
 
   const resolveDipRects = (options?: OverlayShowOptions): Electron.Rectangle[] => {
     if (options?.explicitPhysicalRects && options.explicitPhysicalRects.length > 0) {
-      return options.explicitPhysicalRects.map((rect) => screen.screenToDipRect(null, rect));
+      if (process.platform === 'win32') {
+        return options.explicitPhysicalRects.map((rect) => screen.screenToDipRect(null, rect));
+      }
+      return options.explicitPhysicalRects;
     }
     const out: Electron.Rectangle[] = [];
     for (const display of screen.getAllDisplays()) {
@@ -1139,6 +1143,7 @@ function createPlatformInputBlocker(): InputBlocker {
 
 function createPlatformVirtualDisplayController(): VirtualDisplayController {
   if (process.platform === 'win32') return createWin32VirtualDisplayController();
+  if (process.platform === 'darwin') return createMacVirtualDisplayController();
   return createNoopVirtualDisplayController();
 }
 
@@ -1181,52 +1186,16 @@ export class FocusModeManager {
       this.restore();
       return { ok: true };
     }
-
     if (this.enabled) {
       return { ok: true };
     }
-
     if (!this.inputBlocker.isSupported) {
       return { ok: false, error: 'Focus Mode is only supported on Windows and macOS.' };
     }
 
     try {
       const session = this.virtualDisplay.isAvailable() ? this.virtualDisplay.activate(0, 0) : null;
-      this.virtualSession = session;
-
-      if (session) {
-        this.overlay.showAll({
-          excludePrimaryOrigin: true,
-          skipCaptureExclusion: true,
-          hideCursor: false,
-          explicitPhysicalRects: [
-            {
-              x: session.physicalMovedX,
-              y: session.physicalMovedY,
-              width: session.physicalWidth,
-              height: session.physicalHeight,
-            },
-          ],
-        });
-        this.virtualDisplay.moveUserWindowsToPrimary(session.virtualWidth, session.virtualHeight, process.pid);
-        this.virtualDisplay.clipCursorToPrimary(session.virtualWidth, session.virtualHeight);
-      } else {
-        this.overlay.showAll();
-      }
-
-      const locked = this.inputBlocker.enable(this.onPanicExit);
-      if (!locked) {
-        this.cleanupDisplayResources();
-        return {
-          ok: false,
-          error:
-            process.platform === 'darwin'
-              ? 'Could not lock local input (ensure Accessibility permission is granted).'
-              : 'Could not lock local mouse and keyboard.',
-        };
-      }
-      this.enabled = true;
-      return { ok: true };
+      return this.finishEnableWithSession(session);
     } catch (error) {
       this.restore();
       return {
@@ -1234,6 +1203,73 @@ export class FocusModeManager {
         error: error instanceof Error ? error.message : 'Could not enable Focus Mode.',
       };
     }
+  }
+
+  async setEnabledAsync(enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+    if (!enabled) {
+      this.restore();
+      return { ok: true };
+    }
+    if (this.enabled) {
+      return { ok: true };
+    }
+    if (!this.inputBlocker.isSupported) {
+      return { ok: false, error: 'Focus Mode is only supported on Windows and macOS.' };
+    }
+
+    try {
+      let session: VirtualDisplaySession | null = null;
+      if (this.virtualDisplay.isAvailable()) {
+        session = this.virtualDisplay.activateAsync
+          ? await this.virtualDisplay.activateAsync(0, 0)
+          : this.virtualDisplay.activate(0, 0);
+      }
+      return this.finishEnableWithSession(session);
+    } catch (error) {
+      this.restore();
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Could not enable Focus Mode.',
+      };
+    }
+  }
+
+  private finishEnableWithSession(session: VirtualDisplaySession | null): { ok: boolean; error?: string } {
+    this.virtualSession = session;
+
+    if (session) {
+      this.overlay.showAll({
+        excludePrimaryOrigin: true,
+        skipCaptureExclusion: true,
+        hideCursor: false,
+        explicitPhysicalRects: [
+          {
+            x: session.physicalMovedX,
+            y: session.physicalMovedY,
+            width: session.physicalWidth,
+            height: session.physicalHeight,
+          },
+        ],
+      });
+      this.virtualDisplay.moveUserWindowsToPrimary(session.virtualWidth, session.virtualHeight, process.pid);
+      this.virtualDisplay.clipCursorToPrimary(session.virtualWidth, session.virtualHeight);
+    } else {
+      this.overlay.showAll();
+    }
+
+    const locked = this.inputBlocker.enable(this.onPanicExit);
+    if (!locked) {
+      this.cleanupDisplayResources();
+      return {
+        ok: false,
+        error:
+          process.platform === 'darwin'
+            ? 'Could not lock local input (ensure Accessibility permission is granted).'
+            : 'Could not lock local mouse and keyboard.',
+      };
+    }
+    this.enabled = true;
+    return { ok: true };
   }
 
   private cleanupDisplayResources(): void {

@@ -25,6 +25,7 @@ export interface VirtualDisplayController {
   isAvailable(): boolean;
   getDiagnostics(): VirtualDisplayDiagnostics;
   activate(preferredWidth: number, preferredHeight: number): VirtualDisplaySession | null;
+  activateAsync?(preferredWidth: number, preferredHeight: number): Promise<VirtualDisplaySession | null>;
   restore(): boolean;
   clipCursorToPrimary(width: number, height: number): void;
   releaseCursorClip(): void;
@@ -764,4 +765,602 @@ export function createWin32VirtualDisplayController(): VirtualDisplayController 
     restoreMovedWindows,
   };
   return cachedWin32VirtualDisplayController;
+}
+
+interface MacVirtualDisplayState {
+  vdd: unknown;
+  desc: unknown;
+  settings: unknown;
+  modesArr: unknown;
+  mode1x: unknown;
+  modeHi: unknown;
+  queue: unknown;
+  virtualId: number;
+  physicalOrigins: Array<{ displayId: number; origX: number; origY: number }>;
+}
+
+interface MacMovedWindow {
+  axWin: unknown;
+  origX: number;
+  origY: number;
+  origW: number;
+  origH: number;
+}
+
+let cachedMacVirtualDisplayController: VirtualDisplayController | null = null;
+
+/**
+ * macOS user-space virtual display controller backed by CoreGraphics'
+ * CGVirtualDisplay ObjC API (no external kext/driver installation required).
+ */
+export function createMacVirtualDisplayController(): VirtualDisplayController {
+  if (process.platform !== 'darwin') {
+    return createNoopVirtualDisplayController();
+  }
+  if (cachedMacVirtualDisplayController) {
+    return cachedMacVirtualDisplayController;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const koffi = require('koffi');
+  const objc = koffi.load('/usr/lib/libobjc.A.dylib');
+  const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+  koffi.load('/System/Library/Frameworks/Foundation.framework/Foundation');
+  koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit');
+  const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
+  const ax = koffi.load('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices');
+  const dispatch = koffi.load('/usr/lib/libSystem.B.dylib');
+
+  const CGSize = koffi.types.CGSize ?? koffi.struct('CGSize', { width: 'double', height: 'double' });
+  const CGPoint = koffi.types.CGPoint ?? koffi.struct('CGPoint', { x: 'double', y: 'double' });
+  const CGRect =
+    koffi.types.CGRect ??
+    koffi.struct('CGRect', {
+      origin: CGPoint,
+      size: CGSize,
+    });
+
+  const kCGConfigureForSession = 1;
+  const kCFStringEncodingUTF8 = 0x08000100;
+  const kAXValueCGPointType = 1;
+  const kAXValueCGSizeType = 2;
+
+  const objc_getClass = objc.func('void *objc_getClass(const char *name)');
+  const sel_registerName = objc.func('void *sel_registerName(const char *str)');
+  const msgPtr = objc.func('objc_msgSend', 'void *', ['void *', 'void *']);
+  const msgPtrPtr = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'void *']);
+  const msgPtrUInt = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'uint64']);
+  const msgPtrUIntUIntFlt = objc.func('objc_msgSend', 'void *', [
+    'void *',
+    'void *',
+    'uint32',
+    'uint32',
+    'double',
+  ]);
+  const msgVoid = objc.func('objc_msgSend', 'void', ['void *', 'void *']);
+  const msgVoidUInt = objc.func('objc_msgSend', 'void', ['void *', 'void *', 'uint32']);
+  const msgVoidSize = objc.func('objc_msgSend', 'void', ['void *', 'void *', CGSize]);
+  const msgVoidPt = objc.func('objc_msgSend', 'void', ['void *', 'void *', CGPoint]);
+  const msgVoidPtr = objc.func('objc_msgSend', 'void', ['void *', 'void *', 'void *']);
+  const msgUInt = objc.func('objc_msgSend', 'uint32', ['void *', 'void *']);
+  const msgUInt64 = objc.func('objc_msgSend', 'uint64', ['void *', 'void *']);
+  const msgInt = objc.func('objc_msgSend', 'int32', ['void *', 'void *']);
+  const msgBoolPtr = objc.func('objc_msgSend', 'bool', ['void *', 'void *', 'void *']);
+  const msgNSStringUTF8 = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'const char *']);
+
+  const CGMainDisplayID = cg.func('uint32 CGMainDisplayID()');
+  const CGGetActiveDisplayList = cg.func(
+    'int32 CGGetActiveDisplayList(uint32 maxDisplays, _Out_ uint32 *activeDisplays, _Out_ uint32 *displayCount)',
+  );
+  const CGDisplayBounds = cg.func('CGRect CGDisplayBounds(uint32 display)');
+  const CGDisplayCopyDisplayMode = cg.func('void *CGDisplayCopyDisplayMode(uint32 display)');
+  const CGDisplayModeGetPixelWidth = cg.func('uint64 CGDisplayModeGetPixelWidth(void *mode)');
+  const CGDisplayModeGetWidth = cg.func('uint64 CGDisplayModeGetWidth(void *mode)');
+  const CGDisplayModeRelease = cg.func('void CGDisplayModeRelease(void *mode)');
+  const CGBeginDisplayConfiguration = cg.func('int32 CGBeginDisplayConfiguration(_Out_ void **config)');
+  const CGConfigureDisplayOrigin = cg.func(
+    'int32 CGConfigureDisplayOrigin(void *config, uint32 display, int32 x, int32 y)',
+  );
+  const CGCompleteDisplayConfiguration = cg.func('int32 CGCompleteDisplayConfiguration(void *config, uint32 option)');
+  const CGCancelDisplayConfiguration = cg.func('int32 CGCancelDisplayConfiguration(void *config)');
+
+  const CFStringCreateWithCString = cf.func(
+    'void *CFStringCreateWithCString(void *alloc, const char *cStr, uint32 encoding)',
+  );
+  const CFArrayGetCount = cf.func('int64 CFArrayGetCount(void *theArray)');
+  const CFArrayGetValueAtIndex = cf.func('void *CFArrayGetValueAtIndex(void *theArray, int64 idx)');
+  const CFRetain = cf.func('void *CFRetain(void *cf)');
+  const CFRelease = cf.func('void CFRelease(void *cf)');
+
+  const AXIsProcessTrusted = ax.func('bool AXIsProcessTrusted()');
+  const AXUIElementCreateApplication = ax.func('void *AXUIElementCreateApplication(int32 pid)');
+  const AXUIElementCopyAttributeValue = ax.func(
+    'int32 AXUIElementCopyAttributeValue(void *element, void *attribute, _Out_ void **value)',
+  );
+  const AXUIElementSetAttributeValue = ax.func(
+    'int32 AXUIElementSetAttributeValue(void *element, void *attribute, void *value)',
+  );
+  const AXValueCreatePoint = ax.func('void *AXValueCreate(int32 theType, _In_ CGPoint *valuePtr)');
+  const AXValueCreateSize = ax.func('void *AXValueCreate(int32 theType, _In_ CGSize *valuePtr)');
+  const AXValueGetPoint = ax.func('bool AXValueGetValue(void *value, int32 theType, _Out_ CGPoint *valuePtr)');
+  const AXValueGetSize = ax.func('bool AXValueGetValue(void *value, int32 theType, _Out_ CGSize *valuePtr)');
+
+  const dispatch_queue_create = dispatch.func('void *dispatch_queue_create(const char *label, void *attr)');
+
+  const sel = (s: string) => sel_registerName(s);
+  const cls = (s: string) => objc_getClass(s);
+  const nsStr = (s: string) => msgNSStringUTF8(cls('NSString'), sel('stringWithUTF8String:'), s);
+
+  let lastError: string | null = null;
+  let activeState: MacVirtualDisplayState | null = null;
+  let activeSession: VirtualDisplaySession | null = null;
+  const movedWindows: MacMovedWindow[] = [];
+
+  const isAvailable = (): boolean => {
+    try {
+      return Boolean(
+        cls('CGVirtualDisplayDescriptor') &&
+          cls('CGVirtualDisplay') &&
+          cls('CGVirtualDisplayMode') &&
+          cls('CGVirtualDisplaySettings'),
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const getActiveDisplayIds = (): number[] => {
+    const ids = new Uint32Array(16);
+    const countOut = [0];
+    if (CGGetActiveDisplayList(16, ids, countOut) !== 0) {
+      return [];
+    }
+    return Array.from(ids.subarray(0, Math.min(16, countOut[0])));
+  };
+
+  const getDiagnostics = (): VirtualDisplayDiagnostics => {
+    const avail = isAvailable();
+    const mainId = CGMainDisplayID();
+    const devices = getActiveDisplayIds().map((id) => {
+      const b = CGDisplayBounds(id);
+      const isVirt = activeState?.virtualId === id;
+      return {
+        name: `display:${id}`,
+        desc: isVirt
+          ? `AnyDesk Virtual Display (${Math.round(b.size.width)}x${Math.round(b.size.height)})`
+          : `macOS Display ${id} (${Math.round(b.size.width)}x${Math.round(b.size.height)})`,
+        attached: true,
+        primary: id === mainId,
+        isVirtual: isVirt,
+      };
+    });
+    return {
+      available: avail,
+      lastError,
+      devices,
+    };
+  };
+
+  const releaseStateObjects = (st: MacVirtualDisplayState) => {
+    // Release CoreFoundation/ObjC allocations cleanly; dispatch_queue is bridged via CFRelease
+    const safeReleaseObjC = (obj: unknown) => {
+      if (!obj) return;
+      try {
+        msgVoid(obj, sel('release'));
+      } catch {
+        // Best-effort cleanup
+      }
+    };
+    safeReleaseObjC(st.vdd);
+    safeReleaseObjC(st.desc);
+    safeReleaseObjC(st.settings);
+    safeReleaseObjC(st.modesArr);
+    safeReleaseObjC(st.mode1x);
+    safeReleaseObjC(st.modeHi);
+    if (st.queue) {
+      try {
+        CFRelease(st.queue);
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+  };
+
+  const restore = (): boolean => {
+    if (!activeState) {
+      return false;
+    }
+    const st = activeState;
+    activeState = null;
+    activeSession = null;
+
+    try {
+      const cfgOut: [unknown] = [null];
+      if (CGBeginDisplayConfiguration(cfgOut) === 0 && cfgOut[0]) {
+        let cfgOk = true;
+        for (const p of st.physicalOrigins) {
+          if (CGConfigureDisplayOrigin(cfgOut[0], p.displayId, Math.round(p.origX), Math.round(p.origY)) !== 0) {
+            cfgOk = false;
+          }
+        }
+        if (cfgOk) {
+          CGCompleteDisplayConfiguration(cfgOut[0], kCGConfigureForSession);
+        } else {
+          CGCancelDisplayConfiguration(cfgOut[0]);
+        }
+      }
+    } catch {
+      // Proceed to release virtual display, which triggers macOS automatic fallback to primary display
+    }
+
+    releaseStateObjects(st);
+    return true;
+  };
+
+  const activateAsync = async (preferredWidth: number, preferredHeight: number): Promise<VirtualDisplaySession | null> => {
+    lastError = null;
+    if (activeSession) return activeSession;
+    if (!isAvailable()) {
+      lastError = 'CGVirtualDisplay classes are unavailable on this macOS version.';
+      return null;
+    }
+
+    const physIds = getActiveDisplayIds();
+    const mainPhysId = CGMainDisplayID();
+    if (physIds.length === 0 || !mainPhysId) {
+      lastError = 'No active macOS displays found.';
+      return null;
+    }
+
+    const physicalOrigins = physIds.map((id) => {
+      const b = CGDisplayBounds(id);
+      return { displayId: id, origX: b.origin.x, origY: b.origin.y };
+    });
+
+    const physMainBounds = CGDisplayBounds(mainPhysId);
+    const physW = Math.max(800, Math.round(physMainBounds.size.width));
+    const physH = Math.max(600, Math.round(physMainBounds.size.height));
+    let detectedScale = 1;
+    const physMode = CGDisplayCopyDisplayMode(mainPhysId);
+    if (physMode) {
+      try {
+        const modeLogicalW = Number(CGDisplayModeGetWidth(physMode));
+        const modePixelW = Number(CGDisplayModeGetPixelWidth(physMode));
+        if (modeLogicalW > 0 && modePixelW > modeLogicalW) {
+          detectedScale = Math.round(modePixelW / modeLogicalW);
+        }
+      } finally {
+        CGDisplayModeRelease(physMode);
+      }
+    }
+    const scale = Math.max(1, Math.min(2, detectedScale));
+
+    const virtW = preferredWidth > 0 ? Math.round(preferredWidth) : physW;
+    const virtH = preferredHeight > 0 ? Math.round(preferredHeight) : physH;
+    const maxW = virtW * scale;
+    const maxH = virtH * scale;
+
+    let desc: unknown = null;
+    let queue: unknown = null;
+    let vdd: unknown = null;
+    let mode1x: unknown = null;
+    let modeHi: unknown = null;
+    let modesArr: unknown = null;
+    let settings: unknown = null;
+
+    const cleanupPartial = () => {
+      releaseStateObjects({
+        vdd,
+        desc,
+        settings,
+        modesArr,
+        mode1x,
+        modeHi,
+        queue,
+        virtualId: 0,
+        physicalOrigins: [],
+      });
+    };
+
+    try {
+      desc = msgPtr(msgPtr(cls('CGVirtualDisplayDescriptor'), sel('alloc')), sel('init'));
+      queue = dispatch_queue_create('com.anydesk.mac.virtualdisplay', null);
+      msgVoidPtr(desc, sel('setQueue:'), queue);
+      msgVoidPtr(desc, sel('setName:'), nsStr('AnyDesk Virtual Display'));
+      msgVoidUInt(desc, sel('setMaxPixelsWide:'), maxW);
+      msgVoidUInt(desc, sel('setMaxPixelsHigh:'), maxH);
+      msgVoidSize(desc, sel('setSizeInMillimeters:'), {
+        width: Math.max(200, Math.round((virtW * 25.4) / 110)),
+        height: Math.max(140, Math.round((virtH * 25.4) / 110)),
+      });
+      msgVoidUInt(desc, sel('setProductID:'), 0x0002);
+      msgVoidUInt(desc, sel('setVendorID:'), 0x4144);
+      msgVoidUInt(desc, sel('setSerialNum:'), 0x0002);
+      msgVoidPt(desc, sel('setRedPrimary:'), { x: 0.6797, y: 0.3203 });
+      msgVoidPt(desc, sel('setGreenPrimary:'), { x: 0.2656, y: 0.6914 });
+      msgVoidPt(desc, sel('setBluePrimary:'), { x: 0.1504, y: 0.0605 });
+      msgVoidPt(desc, sel('setWhitePoint:'), { x: 0.3125, y: 0.3291 });
+
+      vdd = msgPtrPtr(msgPtr(cls('CGVirtualDisplay'), sel('alloc')), sel('initWithDescriptor:'), desc);
+      if (!vdd) {
+        cleanupPartial();
+        lastError = 'Failed to initialize CGVirtualDisplay.';
+        return null;
+      }
+
+      const virtId = msgUInt(vdd, sel('displayID'));
+      if (!virtId) {
+        cleanupPartial();
+        lastError = 'CGVirtualDisplay returned invalid displayID.';
+        return null;
+      }
+
+      mode1x = msgPtrUIntUIntFlt(
+        msgPtr(cls('CGVirtualDisplayMode'), sel('alloc')),
+        sel('initWithWidth:height:refreshRate:'),
+        virtW,
+        virtH,
+        60.0,
+      );
+      modeHi =
+        scale > 1
+          ? msgPtrUIntUIntFlt(
+              msgPtr(cls('CGVirtualDisplayMode'), sel('alloc')),
+              sel('initWithWidth:height:refreshRate:'),
+              maxW,
+              maxH,
+              60.0,
+            )
+          : null;
+
+      modesArr = msgPtr(msgPtr(cls('NSMutableArray'), sel('alloc')), sel('init'));
+      if (modeHi) {
+        msgVoidPtr(modesArr, sel('addObject:'), modeHi);
+      }
+      msgVoidPtr(modesArr, sel('addObject:'), mode1x);
+
+      settings = msgPtr(msgPtr(cls('CGVirtualDisplaySettings'), sel('alloc')), sel('init'));
+      msgVoidUInt(settings, sel('setHiDPI:'), scale > 1 ? 1 : 0);
+      msgVoidPtr(settings, sel('setModes:'), modesArr);
+
+      if (!msgBoolPtr(vdd, sel('applySettings:'), settings)) {
+        cleanupPartial();
+        lastError = 'CGVirtualDisplay applySettings failed.';
+        return null;
+      }
+
+      // WindowServer registers the virtual display asynchronously on the dispatch queue
+      let online = false;
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        if (getActiveDisplayIds().includes(virtId)) {
+          online = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      if (!online) {
+        cleanupPartial();
+        lastError = 'Timed out waiting for macOS virtual display to come online.';
+        return null;
+      }
+
+      // Place virtual display at (0,0) as Primary and shift physical displays off (0,0)
+      const cfgOut: [unknown] = [null];
+      const beginErr = CGBeginDisplayConfiguration(cfgOut);
+      if (beginErr !== 0 || !cfgOut[0]) {
+        cleanupPartial();
+        lastError = `CGBeginDisplayConfiguration failed (${beginErr}).`;
+        return null;
+      }
+
+      let cfgErr = CGConfigureDisplayOrigin(cfgOut[0], virtId, 0, 0);
+      if (cfgErr === 0) {
+        for (const p of physicalOrigins) {
+          const shiftedX = Math.round(p.origX) + virtW;
+          const shiftedY = Math.round(p.origY);
+          const err = CGConfigureDisplayOrigin(cfgOut[0], p.displayId, shiftedX, shiftedY);
+          if (err !== 0) {
+            cfgErr = err;
+            break;
+          }
+        }
+      }
+
+      if (cfgErr !== 0) {
+        CGCancelDisplayConfiguration(cfgOut[0]);
+        cleanupPartial();
+        lastError = `CGConfigureDisplayOrigin failed (${cfgErr}).`;
+        return null;
+      }
+
+      const completeErr = CGCompleteDisplayConfiguration(cfgOut[0], kCGConfigureForSession);
+      if (completeErr !== 0) {
+        cleanupPartial();
+        lastError = `CGCompleteDisplayConfiguration failed (${completeErr}).`;
+        return null;
+      }
+
+      // Let Cocoa NSScreen / WindowServer settle before placing overlays and capturing
+      await new Promise((resolve) => setTimeout(resolve, 180));
+
+      const movedPhysBounds = CGDisplayBounds(mainPhysId);
+      activeState = {
+        vdd,
+        desc,
+        settings,
+        modesArr,
+        mode1x,
+        modeHi,
+        queue,
+        virtualId: virtId,
+        physicalOrigins,
+      };
+      activeSession = {
+        physicalDeviceName: `display:${mainPhysId}`,
+        virtualDeviceName: `display:${virtId}`,
+        virtualWidth: virtW,
+        virtualHeight: virtH,
+        physicalMovedX: Math.round(movedPhysBounds.origin.x),
+        physicalMovedY: Math.round(movedPhysBounds.origin.y),
+        physicalWidth: Math.round(movedPhysBounds.size.width),
+        physicalHeight: Math.round(movedPhysBounds.size.height),
+      };
+      return activeSession;
+    } catch (error) {
+      cleanupPartial();
+      lastError = error instanceof Error ? error.message : 'Failed to activate macOS Virtual Display.';
+      return null;
+    }
+  };
+
+  const activate = (): VirtualDisplaySession | null => {
+    lastError = 'Synchronous activate is not supported on macOS; use activateAsync.';
+    return null;
+  };
+
+  const releaseMovedWindows = (): void => {
+    if (movedWindows.length === 0) return;
+    const kAXPosition = CFStringCreateWithCString(null, 'AXPosition', kCFStringEncodingUTF8);
+    const kAXSize = CFStringCreateWithCString(null, 'AXSize', kCFStringEncodingUTF8);
+    try {
+      while (movedWindows.length > 0) {
+        const item = movedWindows.pop();
+        if (!item) continue;
+        try {
+          if (kAXPosition) {
+            const ptVal = AXValueCreatePoint(kAXValueCGPointType, { x: item.origX, y: item.origY });
+            if (ptVal) {
+              AXUIElementSetAttributeValue(item.axWin, kAXPosition, ptVal);
+              CFRelease(ptVal);
+            }
+          }
+          if (kAXSize) {
+            const szVal = AXValueCreateSize(kAXValueCGSizeType, { width: item.origW, height: item.origH });
+            if (szVal) {
+              AXUIElementSetAttributeValue(item.axWin, kAXSize, szVal);
+              CFRelease(szVal);
+            }
+          }
+        } catch {
+          // Ignore closed windows during restore
+        } finally {
+          CFRelease(item.axWin);
+        }
+      }
+    } finally {
+      if (kAXPosition) CFRelease(kAXPosition);
+      if (kAXSize) CFRelease(kAXSize);
+    }
+  };
+
+  const moveUserWindowsToPrimary = (width: number, height: number, ownPid: number): void => {
+    releaseMovedWindows();
+    if (!AXIsProcessTrusted() || width <= 0 || height <= 0) return;
+
+    const kAXWindows = CFStringCreateWithCString(null, 'AXWindows', kCFStringEncodingUTF8);
+    const kAXPosition = CFStringCreateWithCString(null, 'AXPosition', kCFStringEncodingUTF8);
+    const kAXSize = CFStringCreateWithCString(null, 'AXSize', kCFStringEncodingUTF8);
+    if (!kAXWindows || !kAXPosition || !kAXSize) {
+      if (kAXWindows) CFRelease(kAXWindows);
+      if (kAXPosition) CFRelease(kAXPosition);
+      if (kAXSize) CFRelease(kAXSize);
+      return;
+    }
+
+    try {
+      const ws = msgPtr(cls('NSWorkspace'), sel('sharedWorkspace'));
+      const apps = msgPtr(ws, sel('runningApplications'));
+      const appCount = Number(msgUInt64(apps, sel('count')));
+
+      for (let i = 0; i < appCount; i += 1) {
+        const runningApp = msgPtrUInt(apps, sel('objectAtIndex:'), i);
+        // NSApplicationActivationPolicyRegular === 0
+        if (msgInt(runningApp, sel('activationPolicy')) !== 0) continue;
+        const pid = msgInt(runningApp, sel('processIdentifier'));
+        if (pid <= 0 || pid === ownPid) continue;
+
+        const axApp = AXUIElementCreateApplication(pid);
+        if (!axApp) continue;
+        const winArrOut: [unknown] = [null];
+        if (AXUIElementCopyAttributeValue(axApp, kAXWindows, winArrOut) === 0 && winArrOut[0]) {
+          const winCount = Number(CFArrayGetCount(winArrOut[0]));
+          for (let j = 0; j < winCount; j += 1) {
+            const axWin = CFArrayGetValueAtIndex(winArrOut[0], j);
+            if (!axWin) continue;
+            const posOut: [unknown] = [null];
+            const sizeOut: [unknown] = [null];
+            const pt = { x: 0, y: 0 };
+            const sz = { width: 0, height: 0 };
+
+            let gotPos = false;
+            let gotSize = false;
+            if (AXUIElementCopyAttributeValue(axWin, kAXPosition, posOut) === 0 && posOut[0]) {
+              gotPos = AXValueGetPoint(posOut[0], kAXValueCGPointType, pt);
+              CFRelease(posOut[0]);
+            }
+            if (AXUIElementCopyAttributeValue(axWin, kAXSize, sizeOut) === 0 && sizeOut[0]) {
+              gotSize = AXValueGetSize(sizeOut[0], kAXValueCGSizeType, sz);
+              CFRelease(sizeOut[0]);
+            }
+            if (!gotPos || !gotSize || sz.width < 80 || sz.height < 80) continue;
+
+            const centerX = pt.x + sz.width / 2;
+            const centerY = pt.y + sz.height / 2;
+            if (centerX >= 0 && centerX < width && centerY >= 0 && centerY < height) {
+              continue;
+            }
+
+            const clampedW = Math.min(sz.width, width);
+            const clampedH = Math.min(sz.height, height);
+            const newX = Math.max(0, Math.min(width - clampedW, pt.x >= width ? pt.x - width : 0));
+            const newY = Math.max(0, Math.min(height - clampedH, pt.y));
+
+            CFRetain(axWin);
+            movedWindows.push({
+              axWin,
+              origX: pt.x,
+              origY: pt.y,
+              origW: sz.width,
+              origH: sz.height,
+            });
+
+            const nextPt = AXValueCreatePoint(kAXValueCGPointType, { x: newX, y: newY });
+            if (nextPt) {
+              AXUIElementSetAttributeValue(axWin, kAXPosition, nextPt);
+              CFRelease(nextPt);
+            }
+            if (clampedW !== sz.width || clampedH !== sz.height) {
+              const nextSz = AXValueCreateSize(kAXValueCGSizeType, { width: clampedW, height: clampedH });
+              if (nextSz) {
+                AXUIElementSetAttributeValue(axWin, kAXSize, nextSz);
+                CFRelease(nextSz);
+              }
+            }
+          }
+          CFRelease(winArrOut[0]);
+        }
+        CFRelease(axApp);
+      }
+    } catch {
+      // Best-effort accessibility window sweep
+    } finally {
+      CFRelease(kAXWindows);
+      CFRelease(kAXPosition);
+      CFRelease(kAXSize);
+    }
+  };
+
+  cachedMacVirtualDisplayController = {
+    isAvailable,
+    getDiagnostics,
+    activate,
+    activateAsync,
+    restore,
+    clipCursorToPrimary: () => undefined,
+    releaseCursorClip: () => undefined,
+    moveUserWindowsToPrimary,
+    restoreMovedWindows: releaseMovedWindows,
+  };
+  return cachedMacVirtualDisplayController;
 }

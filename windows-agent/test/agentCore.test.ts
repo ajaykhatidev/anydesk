@@ -240,6 +240,62 @@ test('FocusModeManager uses Virtual Display mode when available and restores top
   ]);
 });
 
+test('FocusModeManager setEnabledAsync uses activateAsync when provided and cleans up on restore', async () => {
+  const trace: string[] = [];
+  const focus = new FocusModeManager(
+    () => undefined,
+    {
+      showAll: (opts) => trace.push(`overlay:show:${opts?.excludePrimaryOrigin ? 'phys-only' : 'all'}`),
+      hideAll: () => trace.push('overlay:hide'),
+    },
+    {
+      isSupported: true,
+      enable: () => {
+        trace.push('input:lock');
+        return true;
+      },
+      disable: () => trace.push('input:unlock'),
+    },
+    {
+      ...createNoopVirtualDisplayController(),
+      isAvailable: () => true,
+      activate: () => {
+        throw new Error('sync activate should not run when activateAsync is provided');
+      },
+      activateAsync: async () => {
+        await new Promise((r) => setTimeout(r, 10));
+        trace.push('vdd:activateAsync');
+        return {
+          physicalDeviceName: 'display:1',
+          virtualDeviceName: 'display:5',
+          virtualWidth: 1440,
+          virtualHeight: 900,
+          physicalMovedX: 1440,
+          physicalMovedY: 0,
+          physicalWidth: 1440,
+          physicalHeight: 900,
+        };
+      },
+      restore: () => {
+        trace.push('vdd:restore');
+        return true;
+      },
+      moveUserWindowsToPrimary: () => trace.push('windows:move'),
+      restoreMovedWindows: () => trace.push('windows:restore'),
+    },
+  );
+
+  const res = await focus.setEnabledAsync(true);
+  assert.deepEqual(res, { ok: true });
+  assert.equal(focus.isVirtualDisplayActive, true);
+  assert.deepEqual(trace, ['vdd:activateAsync', 'overlay:show:phys-only', 'windows:move', 'input:lock']);
+
+  await focus.setEnabledAsync(false);
+  assert.equal(focus.isEnabled, false);
+  assert.equal(focus.isVirtualDisplayActive, false);
+  assert.deepEqual(trace.slice(-4), ['input:unlock', 'overlay:hide', 'windows:restore', 'vdd:restore']);
+});
+
 test('classifyIceStats distinguishes direct P2P vs TURN relay candidate pairs', () => {
   assert.equal(
     classifyIceStats([
