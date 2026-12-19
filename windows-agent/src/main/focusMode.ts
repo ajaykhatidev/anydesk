@@ -599,13 +599,18 @@ function createWindowsInputBlocker(): InputBlocker {
   return cachedWindowsInputBlocker;
 }
 
+let cachedMacInputBlocker: InputBlocker | null = null;
+
 function createMacInputBlocker(): InputBlocker {
+  if (cachedMacInputBlocker) return cachedMacInputBlocker;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const koffi = require('koffi');
   const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
   const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
+  const lib = koffi.load('/usr/lib/libSystem.B.dylib');
 
   const kCGHIDEventTap = 0;
+  const kCGSessionEventTap = 1;
   const kCGHeadInsertEventTap = 0;
   const kCGEventTapOptionDefault = 0;
   const kCGEventSourceUserData = 42;
@@ -626,10 +631,17 @@ function createMacInputBlocker(): InputBlocker {
     (1n << 10n) | // keyDown
     (1n << 11n) | // keyUp
     (1n << 12n) | // flagsChanged
+    (1n << 14n) | // NX_SYSDEFINED (media/brightness/fn keys)
+    (1n << 18n) | // directTouch / trackpad gesture start
+    (1n << 19n) | // beginGesture
+    (1n << 20n) | // endGesture
     (1n << 22n) | // scrollWheel
     (1n << 25n) | // otherMouseDown
     (1n << 26n) | // otherMouseUp
-    (1n << 27n); // otherMouseDragged
+    (1n << 27n) | // otherMouseDragged
+    (1n << 29n) | // NSEventTypeGesture
+    (1n << 30n) | // Magnify
+    (1n << 31n); // Swipe
 
   const CGEventTapCallBack = koffi.proto(
     'void *FocusCGEventTapCallBack(void *proxy, uint32 type, void *event, void *userInfo)',
@@ -641,6 +653,16 @@ function createMacInputBlocker(): InputBlocker {
   const CGEventTapEnable = cg.func('void CGEventTapEnable(void *tap, bool enable)');
   const CGEventGetIntegerValueField = cg.func('int64 CGEventGetIntegerValueField(void *event, uint32 field)');
   const CGEventGetFlags = cg.func('uint64 CGEventGetFlags(void *event)');
+  const CGMainDisplayID = cg.func('uint32 CGMainDisplayID()');
+  const CGDisplayHideCursor = cg.func('int32 CGDisplayHideCursor(uint32 display)');
+  const CGDisplayShowCursor = cg.func('int32 CGDisplayShowCursor(uint32 display)');
+  const CGAssociateMouseAndMouseCursorPosition = cg.func(
+    'int32 CGAssociateMouseAndMouseCursorPosition(bool connected)',
+  );
+  const CGSMainConnectionID = cg.func('int32 CGSMainConnectionID()');
+  const CGSSetConnectionProperty = cg.func(
+    'int32 CGSSetConnectionProperty(int32 cid, int32 targetCid, void *key, void *value)',
+  );
 
   const CFMachPortCreateRunLoopSource = cf.func(
     'void *CFMachPortCreateRunLoopSource(void *allocator, void *port, int64 order)',
@@ -652,19 +674,76 @@ function createMacInputBlocker(): InputBlocker {
   const CFStringCreateWithCString = cf.func(
     'void *CFStringCreateWithCString(void *alloc, const char *cStr, uint32 encoding)',
   );
+  const CFDataCreate = cf.func('void *CFDataCreate(void *allocator, const uint8 *bytes, int64 length)');
+  const CFPropertyListCreateWithData = cf.func(
+    'void *CFPropertyListCreateWithData(void *allocator, void *data, int64 length, uint64 options, void *format, void *error)',
+  );
   const CFRelease = cf.func('void CFRelease(void *cf)');
+  const dlsym = lib.func('void *dlsym(intptr_t handle, const char *symbol)');
+
+  const resolveCommonModesRef = (): { mode: unknown; owned: boolean } => {
+    try {
+      const sym = dlsym(-2, 'kCFRunLoopCommonModes');
+      if (sym) {
+        const ref = koffi.decode(sym, 'void *');
+        if (ref) return { mode: ref, owned: false };
+      }
+    } catch {
+      // Fall back to explicit default mode string below
+    }
+    return {
+      mode: CFStringCreateWithCString(null, 'kCFRunLoopDefaultMode', kCFStringEncodingUTF8),
+      owned: true,
+    };
+  };
 
   let tapPort: unknown = null;
   let runLoopSource: unknown = null;
-  let modeString: unknown = null;
+  let modeRef: unknown = null;
+  let ownsModeRef = false;
   let tapCb: unknown = null;
+  let watchdogTimer: NodeJS.Timeout | null = null;
+  let cursorLocked = false;
+
+  const setCursorLocked = (locked: boolean) => {
+    const mainDisplay = CGMainDisplayID();
+    if (locked && !cursorLocked) {
+      try {
+        const plist = Buffer.from('<plist version="1.0"><true/></plist>');
+        const data = CFDataCreate(null, plist, plist.length);
+        const boolTrue = data ? CFPropertyListCreateWithData(null, data, 0, 0, null, null) : null;
+        const key = CFStringCreateWithCString(null, 'SetsCursorInBackground', kCFStringEncodingUTF8);
+        if (key && boolTrue) {
+          const cid = CGSMainConnectionID();
+          CGSSetConnectionProperty(cid, cid, key, boolTrue);
+        }
+        if (key) CFRelease(key);
+        if (boolTrue) CFRelease(boolTrue);
+        if (data) CFRelease(data);
+      } catch {
+        // Best-effort background cursor hiding
+      }
+      CGAssociateMouseAndMouseCursorPosition(false);
+      CGDisplayHideCursor(mainDisplay);
+      cursorLocked = true;
+    } else if (!locked && cursorLocked) {
+      CGAssociateMouseAndMouseCursorPosition(true);
+      CGDisplayShowCursor(mainDisplay);
+      cursorLocked = false;
+    }
+  };
 
   const disable = () => {
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+    setCursorLocked(false);
     if (tapPort) {
       CGEventTapEnable(tapPort, false);
     }
-    if (runLoopSource && modeString) {
-      CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, modeString);
+    if (runLoopSource && modeRef) {
+      CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, modeRef);
       CFRelease(runLoopSource);
       runLoopSource = null;
     }
@@ -673,10 +752,11 @@ function createMacInputBlocker(): InputBlocker {
       CFRelease(tapPort);
       tapPort = null;
     }
-    if (modeString) {
-      CFRelease(modeString);
-      modeString = null;
+    if (modeRef && ownsModeRef) {
+      CFRelease(modeRef);
     }
+    modeRef = null;
+    ownsModeRef = false;
     if (tapCb) {
       koffi.unregister(tapCb);
       tapCb = null;
@@ -712,6 +792,7 @@ function createMacInputBlocker(): InputBlocker {
       return null;
     }, koffi.pointer(CGEventTapCallBack));
 
+    // Try HID tap first; fall back to Session tap so Accessibility alone works even without Input Monitoring
     tapPort = CGEventTapCreate(
       kCGHIDEventTap,
       kCGHeadInsertEventTap,
@@ -721,24 +802,40 @@ function createMacInputBlocker(): InputBlocker {
       null,
     );
     if (!tapPort) {
+      tapPort = CGEventTapCreate(
+        kCGSessionEventTap,
+        kCGHeadInsertEventTap,
+        kCGEventTapOptionDefault,
+        EVENT_MASK,
+        tapCb,
+        null,
+      );
+    }
+    if (!tapPort) {
       disable();
       return false;
     }
 
     runLoopSource = CFMachPortCreateRunLoopSource(null, tapPort, 0);
-    modeString = CFStringCreateWithCString(null, 'kCFRunLoopCommonModes', kCFStringEncodingUTF8);
-    if (!runLoopSource || !modeString) {
+    const resolvedMode = resolveCommonModesRef();
+    modeRef = resolvedMode.mode;
+    ownsModeRef = resolvedMode.owned;
+    if (!runLoopSource || !modeRef) {
       disable();
       return false;
     }
 
-    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, modeString);
+    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, modeRef);
     CGEventTapEnable(tapPort, true);
+    setCursorLocked(true);
+    watchdogTimer = setInterval(() => {
+      if (tapPort) CGEventTapEnable(tapPort, true);
+    }, 1000);
     return true;
   };
 
-  cachedWindowsInputBlocker = { isSupported: true, enable, disable };
-  return cachedWindowsInputBlocker;
+  cachedMacInputBlocker = { isSupported: true, enable, disable };
+  return cachedMacInputBlocker;
 }
 
 function createPlatformInputBlocker(): InputBlocker {
