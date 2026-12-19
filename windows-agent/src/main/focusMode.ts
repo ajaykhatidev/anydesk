@@ -26,7 +26,133 @@ export interface InputBlocker {
   disable(): void;
 }
 
-const FOCUS_OVERLAY_MESSAGE = 'Boss is working, do not touch me';
+const FOCUS_OVERLAY_MESSAGE = 'Boss is working';
+
+export function buildMidnightRainOverlayDataUrl(label: string = FOCUS_OVERLAY_MESSAGE): string {
+  const safeLabel = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #030712;
+    cursor: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .footer-label {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 28px;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .pill {
+    padding: 8px 22px;
+    border-radius: 9999px;
+    background: rgba(3, 7, 18, 0.62);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    color: #e2e8f0;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    backdrop-filter: blur(6px);
+  }
+</style>
+</head>
+<body>
+  <canvas id="rain"></canvas>
+  <div class="footer-label"><span class="pill">${safeLabel}</span></div>
+  <script>
+    const canvas = document.getElementById('rain');
+    const ctx = canvas.getContext('2d');
+    let W = window.innerWidth || 1280;
+    let H = window.innerHeight || 720;
+    let t = 0;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = Math.max(320, window.innerWidth || 1280);
+      H = Math.max(240, window.innerHeight || 720);
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const colors = ['56,189,248', '244,63,94', '250,204,21', '16,185,129'];
+    const bokeh = Array.from({ length: 18 }, (_, i) => ({
+      x: Math.random(),
+      y: 0.2 + Math.random() * 0.65,
+      r: 28 + Math.random() * 48,
+      p: i * 0.9,
+      c: colors[i % colors.length]
+    }));
+
+    const drops = Array.from({ length: 160 }, () => ({
+      x: Math.random() * (W + 120),
+      y: Math.random() * H,
+      l: 14 + Math.random() * 22,
+      v: 7 + Math.random() * 6
+    }));
+
+    function draw() {
+      t += 1;
+      ctx.fillStyle = '#030712';
+      ctx.fillRect(0, 0, W, H);
+
+      for (let i = 0; i < bokeh.length; i++) {
+        const b = bokeh[i];
+        const bx = b.x * W + Math.sin(t * 0.008 + b.p) * 10;
+        const by = b.y * H + Math.cos(t * 0.006 + b.p) * 6;
+        const bg = ctx.createRadialGradient(bx, by, 2, bx, by, b.r);
+        bg.addColorStop(0, 'rgba(' + b.c + ',0.20)');
+        bg.addColorStop(1, 'rgba(' + b.c + ',0)');
+        ctx.fillStyle = bg;
+        ctx.beginPath();
+        ctx.arc(bx, by, b.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = 'rgba(186,230,253,0.40)';
+      ctx.lineWidth = 1.1;
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        d.y += d.v;
+        d.x -= 1.35;
+        if (d.y > H) {
+          d.y = -24;
+          d.x = Math.random() * (W + 120);
+        }
+        ctx.beginPath();
+        ctx.moveTo(d.x, d.y);
+        ctx.lineTo(d.x - 3.2, d.y + d.l);
+        ctx.stroke();
+      }
+
+      requestAnimationFrame(draw);
+    }
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
 
 let cachedWin32OverlayController: OverlayController | null = null;
 let cachedWindowsInputBlocker: InputBlocker | null = null;
@@ -45,7 +171,7 @@ function createWin32OverlayController(): OverlayController {
   const TRANSPARENT = 1;
   const WM_PAINT = 0x000f;
   const DT_CENTER = 0x00000001;
-  const DT_VCENTER = 0x00000004;
+  const DT_BOTTOM = 0x00000008;
   const DT_SINGLELINE = 0x00000020;
 
   const WS_POPUP = 0x80000000;
@@ -233,7 +359,7 @@ function createWin32OverlayController(): OverlayController {
   const ensureClass = () => {
     if (classRegistered) return;
     const hInst = GetModuleHandleW(null);
-    overlayFont = CreateFontW(-38, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, 'Segoe UI');
+    overlayFont = CreateFontW(-24, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, 'Segoe UI');
 
     wndProcCb = koffi.register((hWnd: unknown, msg: number, wParam: number, lParam: number) => {
       if (msg === WM_PAINT) {
@@ -243,10 +369,11 @@ function createWin32OverlayController(): OverlayController {
           const rc = { left: 0, top: 0, right: 0, bottom: 0 };
           GetClientRect(hWnd, rc);
           FillRect(hdc, rc, blackBrush);
+          rc.bottom = Math.max(0, rc.bottom - 34);
           SetBkMode(hdc, TRANSPARENT);
-          SetTextColor(hdc, 0x00f8fafc); // #f8fafc in BGR
+          SetTextColor(hdc, 0x00f0e8e2); // #e2e8f0 in BGR
           const prevFont = overlayFont ? SelectObject(hdc, overlayFont) : null;
-          DrawTextW(hdc, FOCUS_OVERLAY_MESSAGE, -1, rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+          DrawTextW(hdc, FOCUS_OVERLAY_MESSAGE, -1, rc, DT_CENTER | DT_BOTTOM | DT_SINGLELINE);
           if (prevFont) SelectObject(hdc, prevFont);
           EndPaint(hWnd, ps);
         }
@@ -275,7 +402,14 @@ function createWin32OverlayController(): OverlayController {
     classRegistered = true;
   };
 
+  let htmlOverlayCtrl: OverlayController | null = null;
+  let usingHtmlVirtualOverlay = false;
+
   const hideAll = () => {
+    if (usingHtmlVirtualOverlay && htmlOverlayCtrl) {
+      htmlOverlayCtrl.hideAll();
+      usingHtmlVirtualOverlay = false;
+    }
     if (keepTopTimer) {
       clearInterval(keepTopTimer);
       keepTopTimer = null;
@@ -302,6 +436,15 @@ function createWin32OverlayController(): OverlayController {
   };
 
   const showAll = (options?: OverlayShowOptions) => {
+    if (options?.skipCaptureExclusion) {
+      if (!htmlOverlayCtrl) {
+        htmlOverlayCtrl = createElectronOverlayController();
+      }
+      usingHtmlVirtualOverlay = true;
+      htmlOverlayCtrl.showAll(options);
+      return;
+    }
+
     hideAll();
     ensureClass();
 
@@ -396,7 +539,17 @@ function createWin32OverlayController(): OverlayController {
     keepTopTimer = setInterval(raiseAll, 400);
   };
 
-  cachedWin32OverlayController = { showAll, hideAll, raiseAll };
+  cachedWin32OverlayController = {
+    showAll,
+    hideAll,
+    raiseAll: () => {
+      if (usingHtmlVirtualOverlay) {
+        htmlOverlayCtrl?.raiseAll?.();
+      } else {
+        raiseAll();
+      }
+    },
+  };
   return cachedWin32OverlayController;
 }
 
@@ -406,6 +559,7 @@ function createElectronOverlayController(): OverlayController {
   const { BrowserWindow, screen } = require('electron') as typeof import('electron');
   const overlays: Electron.BrowserWindow[] = [];
   let displayListenerBound = false;
+  let winKeepTopTimer: NodeJS.Timeout | null = null;
 
   const pinMacOverlayAboveSpaces = (win: Electron.BrowserWindow) => {
     if (process.platform !== 'darwin') return;
@@ -435,6 +589,56 @@ function createElectronOverlayController(): OverlayController {
     }
   };
 
+  const applyWin32NoActivateTopmost = (win: Electron.BrowserWindow) => {
+    if (process.platform !== 'win32' || win.isDestroyed()) return;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const koffi = require('koffi');
+      const user32 = koffi.load('user32.dll');
+      const GetWindowLongPtrW = user32.func('uintptr_t __stdcall GetWindowLongPtrW(uintptr_t hWnd, int32 nIndex)');
+      const SetWindowLongPtrW = user32.func(
+        'uintptr_t __stdcall SetWindowLongPtrW(uintptr_t hWnd, int32 nIndex, uintptr_t dwNewLong)',
+      );
+      const SetWindowPos = user32.func(
+        'bool __stdcall SetWindowPos(uintptr_t hWnd, intptr_t hWndInsertAfter, int32 X, int32 Y, int32 cx, int32 cy, uint32 uFlags)',
+      );
+      const hwnd = koffi.decode(win.getNativeWindowHandle(), 'uintptr_t');
+      if (!hwnd) return;
+      const exStyle = BigInt(GetWindowLongPtrW(hwnd, -20));
+      const desired = exStyle | 0x08000000n | 0x00000080n | 0x00000020n | 0x00000008n;
+      SetWindowLongPtrW(hwnd, -20, desired);
+      SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0400);
+    } catch {
+      // Best-effort Win32 topmost reinforcement
+    }
+  };
+
+  const resolveDipRects = (options?: OverlayShowOptions): Electron.Rectangle[] => {
+    if (options?.explicitPhysicalRects && options.explicitPhysicalRects.length > 0) {
+      return options.explicitPhysicalRects.map((rect) => screen.screenToDipRect(null, rect));
+    }
+    const out: Electron.Rectangle[] = [];
+    for (const display of screen.getAllDisplays()) {
+      if (options?.excludePrimaryOrigin && display.bounds.x === 0 && display.bounds.y === 0) {
+        continue;
+      }
+      out.push(display.bounds);
+    }
+    return out;
+  };
+
+  const raiseAll = () => {
+    for (const win of overlays) {
+      if (!win || win.isDestroyed()) continue;
+      if (process.platform === 'win32') {
+        applyWin32NoActivateTopmost(win);
+      } else {
+        win.setAlwaysOnTop(true, 'screen-saver', 100);
+        pinMacOverlayAboveSpaces(win);
+      }
+    }
+  };
+
   const syncOverlayBounds = () => {
     const displays = screen.getAllDisplays();
     for (let i = 0; i < overlays.length && i < displays.length; i += 1) {
@@ -446,6 +650,10 @@ function createElectronOverlayController(): OverlayController {
   };
 
   const hideAll = () => {
+    if (winKeepTopTimer) {
+      clearInterval(winKeepTopTimer);
+      winKeepTopTimer = null;
+    }
     if (displayListenerBound) {
       screen.removeListener('display-metrics-changed', syncOverlayBounds);
       screen.removeListener('display-added', syncOverlayBounds);
@@ -460,21 +668,28 @@ function createElectronOverlayController(): OverlayController {
     }
   };
 
-  const showAll = (_options?: OverlayShowOptions) => {
-    hideAll();
-    const displays = screen.getAllDisplays();
-    const html = `<!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#000000;color:#f8fafc;font-family:-apple-system,Segoe UI,sans-serif;font-size:28px;font-weight:600;overflow:hidden;cursor:none;user-select:none;">${FOCUS_OVERLAY_MESSAGE}</body></html>`;
-    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+  const showAll = (options?: OverlayShowOptions) => {
+    const rects = resolveDipRects(options);
+    if (overlays.length > 0 && overlays.length === rects.length && overlays.every((w) => !w.isDestroyed())) {
+      for (let i = 0; i < overlays.length; i += 1) {
+        overlays[i].setBounds(rects[i]);
+      }
+      raiseAll();
+      return;
+    }
 
-    for (const display of displays) {
+    hideAll();
+    const dataUrl = buildMidnightRainOverlayDataUrl(FOCUS_OVERLAY_MESSAGE);
+
+    for (const bounds of rects) {
       const win = new BrowserWindow({
-        x: display.bounds.x,
-        y: display.bounds.y,
-        width: display.bounds.width,
-        height: display.bounds.height,
+        x: bounds.x,
+        y: bounds.y,
+        width: Math.max(1, bounds.width),
+        height: Math.max(1, bounds.height),
         frame: false,
         transparent: false,
-        backgroundColor: '#000000',
+        backgroundColor: '#030712',
         hasShadow: false,
         roundedCorners: false,
         enableLargerThanScreen: true,
@@ -492,18 +707,25 @@ function createElectronOverlayController(): OverlayController {
         },
       });
 
-      win.setBounds(display.bounds);
+      win.setBounds(bounds);
       win.setAlwaysOnTop(true, 'screen-saver', 100);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       win.setIgnoreMouseEvents(true);
-      win.setContentProtection(true);
+      if (!options?.skipCaptureExclusion) {
+        win.setContentProtection(true);
+      }
       pinMacOverlayAboveSpaces(win);
       void win.loadURL(dataUrl);
       win.showInactive();
+      applyWin32NoActivateTopmost(win);
       overlays.push(win);
     }
 
-    if (!displayListenerBound) {
+    if (process.platform === 'win32') {
+      winKeepTopTimer = setInterval(raiseAll, 500);
+    }
+
+    if (!displayListenerBound && !options?.excludePrimaryOrigin) {
       screen.on('display-metrics-changed', syncOverlayBounds);
       screen.on('display-added', syncOverlayBounds);
       screen.on('display-removed', syncOverlayBounds);
@@ -511,7 +733,7 @@ function createElectronOverlayController(): OverlayController {
     }
   };
 
-  return { showAll, hideAll };
+  return { showAll, hideAll, raiseAll };
 }
 
 function createPlatformOverlayController(): OverlayController {

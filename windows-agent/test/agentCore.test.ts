@@ -6,7 +6,7 @@ import { mapBrowserCodeToWindowsVK } from '../src/main/input/keyMap.js';
 import { mapBrowserCodeToMacVK, kCGEventFlagMaskCommand } from '../src/main/input/macKeyMap.js';
 import { MacInputDriver, mapNormalizedToMacPoint, REMOTE_INPUT_USER_DATA } from '../src/main/input/MacInputDriver.js';
 import { mapNormalizedToVirtualDesktop, REMOTE_INPUT_EXTRA_INFO, WindowsInputDriver } from '../src/main/input/WindowsInputDriver.js';
-import { FocusModeManager } from '../src/main/focusMode.js';
+import { buildMidnightRainOverlayDataUrl, FocusModeManager } from '../src/main/focusMode.js';
 import { createNoopVirtualDisplayController, isVirtualAdapterPath, isVirtualDisplayAdapter } from '../src/main/virtualDisplay.js';
 
 test('ControlGuard blocks input until consent is granted and matches controllerId', async () => {
@@ -289,4 +289,13 @@ test('WindowsInputDriver accumulates gentle scroll deltas, filters diagonal nois
     wheelCalls.map((c) => c.mouseData | 0),
     [-264],
   );
+});
+
+test('buildMidnightRainOverlayDataUrl renders Midnight Rain canvas with Boss is working label only', () => {
+  const url = buildMidnightRainOverlayDataUrl();
+  assert.ok(url.startsWith('data:text/html;charset=utf-8,'));
+  const html = decodeURIComponent(url.slice('data:text/html;charset=utf-8,'.length));
+  assert.ok(html.includes('<canvas id="rain">'));
+  assert.ok(html.includes('Boss is working'));
+  assert.ok(!html.includes('do not touch me'));
 });
