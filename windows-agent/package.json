@@ -37,6 +37,7 @@
     "appId": "com.anydesk.desktopagent",
     "productName": "AnyDesk Desktop Agent",
     "afterPack": "./scripts/afterPack.cjs",
+    "afterAllArtifactBuild": "./scripts/afterAllArtifactBuild.cjs",
     "directories": {
       "output": "release"
     },
