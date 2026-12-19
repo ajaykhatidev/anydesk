@@ -91,7 +91,11 @@ export const App: React.FC = () => {
     };
   } | null>(null);
   const [installingVdd, setInstallingVdd] = useState(false);
-  const [macPerms, setMacPerms] = useState<{ accessibility: boolean; screenRecording: string } | null>(null);
+  const [macPerms, setMacPerms] = useState<{
+    accessibility: boolean;
+    screenRecording: string;
+    inputMonitoring: boolean;
+  } | null>(null);
   const [macRestartNeeded, setMacRestartNeeded] = useState(false);
 
   const [online, setOnline] = useState(false);
@@ -126,7 +130,7 @@ export const App: React.FC = () => {
     } finally {
       const permissions = await window.agentApi.getMacPermissions();
       setMacPerms(permissions);
-      if (permissions.accessibility && permissions.screenRecording === 'granted') {
+      if (permissions.accessibility && permissions.screenRecording === 'granted' && permissions.inputMonitoring) {
         setMacRestartNeeded(true);
       }
     }
@@ -524,7 +528,7 @@ export const App: React.FC = () => {
       )}
 
       {platformInfo?.platform === 'darwin' && macPerms && (
-        (!macPerms.accessibility || macPerms.screenRecording !== 'granted' || macRestartNeeded) && (
+        (!macPerms.accessibility || macPerms.screenRecording !== 'granted' || !macPerms.inputMonitoring || macRestartNeeded) && (
         <div
           style={{
             padding: '12px 14px',
@@ -539,13 +543,14 @@ export const App: React.FC = () => {
           }}
         >
           <div style={{ fontSize: 12, color: '#fef3c7', lineHeight: 1.5 }}>
-            {macRestartNeeded && macPerms.accessibility && macPerms.screenRecording === 'granted' ? (
+            {macRestartNeeded && macPerms.accessibility && macPerms.screenRecording === 'granted' && macPerms.inputMonitoring ? (
               <><strong>Permissions granted.</strong> Restart the agent to apply them.</>
             ) : (
               <>
                 <strong>macOS Permissions Required:</strong>{' '}
                 Screen Recording: <strong>{macPerms.screenRecording}</strong> · Accessibility:{' '}
-                <strong>{macPerms.accessibility ? 'granted' : 'missing'}</strong>
+                <strong>{macPerms.accessibility ? 'granted' : 'missing'}</strong> · Input Monitoring:{' '}
+                <strong>{macPerms.inputMonitoring ? 'granted' : 'missing'}</strong>
                 <div>After changing permissions in System Settings, restart the agent to apply them.</div>
               </>
             )}

@@ -59,10 +59,12 @@ contextBridge.exposeInMainWorld('agentApi', {
   getMacPermissions: (): Promise<{
     accessibility: boolean;
     screenRecording: string;
+    inputMonitoring: boolean;
   }> => ipcRenderer.invoke('agent:mac-permissions'),
   requestMacPermissions: (): Promise<{
     accessibility: boolean;
     screenRecording: string;
+    inputMonitoring: boolean;
   }> => ipcRenderer.invoke('agent:request-mac-permissions'),
   restartAgent: (): Promise<void> => ipcRenderer.invoke('agent:restart'),
   setDisplayBlackout: (enabled: boolean): Promise<{ ok: boolean; error?: string; mode?: 'virtual' | 'overlay'; vddError?: string }> =>

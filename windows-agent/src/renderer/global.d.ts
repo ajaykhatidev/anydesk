@@ -55,10 +55,12 @@ export interface AgentBridgeApi {
   getMacPermissions: () => Promise<{
     accessibility: boolean;
     screenRecording: string;
+    inputMonitoring: boolean;
   }>;
   requestMacPermissions: () => Promise<{
     accessibility: boolean;
     screenRecording: string;
+    inputMonitoring: boolean;
   }>;
   restartAgent: () => Promise<void>;
   setDisplayBlackout: (enabled: boolean) => Promise<{ ok: boolean; error?: string; mode?: 'virtual' | 'overlay'; vddError?: string }>;

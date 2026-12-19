@@ -62,13 +62,40 @@ async function drainInputQueue(): Promise<void> {
 let isConsentPromptOpen = false;
 let activeCaptureSourceId: string | null = null;
 
+function checkMacInputMonitoring(): boolean {
+  if (process.platform !== 'darwin') return true;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const koffi = require('koffi');
+    const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+    const CGPreflightListenEventAccess = cg.func('bool CGPreflightListenEventAccess()');
+    return Boolean(CGPreflightListenEventAccess());
+  } catch {
+    return true;
+  }
+}
+
+function requestMacInputMonitoring(): boolean {
+  if (process.platform !== 'darwin') return true;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const koffi = require('koffi');
+    const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+    const CGRequestListenEventAccess = cg.func('bool CGRequestListenEventAccess()');
+    return Boolean(CGRequestListenEventAccess());
+  } catch {
+    return false;
+  }
+}
+
 function getMacPermissions() {
   if (process.platform !== 'darwin') {
-    return { accessibility: true, screenRecording: 'granted' as const };
+    return { accessibility: true, screenRecording: 'granted' as const, inputMonitoring: true };
   }
   return {
     accessibility: systemPreferences.isTrustedAccessibilityClient(false),
     screenRecording: systemPreferences.getMediaAccessStatus('screen'),
+    inputMonitoring: checkMacInputMonitoring(),
   };
 }
 
@@ -439,16 +466,19 @@ app.whenReady().then(() => {
 
   ipcMain.handle('agent:request-mac-permissions', async () => {
     if (process.platform !== 'darwin') {
-      return { accessibility: true, screenRecording: 'granted' as const };
+      return { accessibility: true, screenRecording: 'granted' as const, inputMonitoring: true };
     }
     const accessibility = systemPreferences.isTrustedAccessibilityClient(true);
     const screenRecording = systemPreferences.getMediaAccessStatus('screen');
+    const inputMonitoring = checkMacInputMonitoring() || requestMacInputMonitoring();
     if (screenRecording !== 'granted') {
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
     } else if (!accessibility) {
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+    } else if (!inputMonitoring) {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent');
     }
-    return { accessibility, screenRecording };
+    return { accessibility, screenRecording, inputMonitoring };
   });
 
   ipcMain.handle('agent:restart', () => {

@@ -405,8 +405,53 @@ function createElectronOverlayController(): OverlayController {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { BrowserWindow, screen } = require('electron') as typeof import('electron');
   const overlays: Electron.BrowserWindow[] = [];
+  let displayListenerBound = false;
+
+  const pinMacOverlayAboveSpaces = (win: Electron.BrowserWindow) => {
+    if (process.platform !== 'darwin') return;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const koffi = require('koffi');
+      const objc = koffi.load('/usr/lib/libobjc.A.dylib');
+      const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+      const sel = objc.func('void *sel_registerName(const char *str)');
+      const msgGetPtr = objc.func('objc_msgSend', 'uintptr_t', ['uintptr_t', 'void *']);
+      const msgSetU64 = objc.func('objc_msgSend', 'void', ['uintptr_t', 'void *', 'uint64']);
+      const msgSetI64 = objc.func('objc_msgSend', 'void', ['uintptr_t', 'void *', 'int64']);
+      const CGShieldingWindowLevel = cg.func('int32 CGShieldingWindowLevel()');
+
+      const handleBuf = win.getNativeWindowHandle();
+      const nsView = koffi.decode(handleBuf, 'uintptr_t');
+      if (!nsView) return;
+      const nsWindow = msgGetPtr(nsView, sel('window'));
+      if (!nsWindow) return;
+
+      // CanJoinAllSpaces (1) | Stationary (16) | IgnoresCycle (64) | FullScreenAuxiliary (256)
+      // Stationary prevents macOS Space-switch animation from flashing the desktop underneath.
+      msgSetU64(nsWindow, sel('setCollectionBehavior:'), 1 | 16 | 64 | 256);
+      msgSetI64(nsWindow, sel('setLevel:'), Number(CGShieldingWindowLevel()) - 1);
+    } catch {
+      // Fallback safely to Electron's screen-saver level
+    }
+  };
+
+  const syncOverlayBounds = () => {
+    const displays = screen.getAllDisplays();
+    for (let i = 0; i < overlays.length && i < displays.length; i += 1) {
+      const win = overlays[i];
+      if (win && !win.isDestroyed()) {
+        win.setBounds(displays[i].bounds);
+      }
+    }
+  };
 
   const hideAll = () => {
+    if (displayListenerBound) {
+      screen.removeListener('display-metrics-changed', syncOverlayBounds);
+      screen.removeListener('display-added', syncOverlayBounds);
+      screen.removeListener('display-removed', syncOverlayBounds);
+      displayListenerBound = false;
+    }
     while (overlays.length > 0) {
       const win = overlays.pop();
       if (win && !win.isDestroyed()) {
@@ -448,13 +493,21 @@ function createElectronOverlayController(): OverlayController {
       });
 
       win.setBounds(display.bounds);
-      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setAlwaysOnTop(true, 'screen-saver', 100);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
       win.setIgnoreMouseEvents(true);
       win.setContentProtection(true);
+      pinMacOverlayAboveSpaces(win);
       void win.loadURL(dataUrl);
       win.showInactive();
       overlays.push(win);
+    }
+
+    if (!displayListenerBound) {
+      screen.on('display-metrics-changed', syncOverlayBounds);
+      screen.on('display-added', syncOverlayBounds);
+      screen.on('display-removed', syncOverlayBounds);
+      displayListenerBound = true;
     }
   };
 
@@ -654,6 +707,7 @@ function createMacInputBlocker(): InputBlocker {
   const CGEventGetIntegerValueField = cg.func('int64 CGEventGetIntegerValueField(void *event, uint32 field)');
   const CGEventGetFlags = cg.func('uint64 CGEventGetFlags(void *event)');
   const CGMainDisplayID = cg.func('uint32 CGMainDisplayID()');
+  const CGCursorIsVisible = cg.func('bool CGCursorIsVisible()');
   const CGDisplayHideCursor = cg.func('int32 CGDisplayHideCursor(uint32 display)');
   const CGDisplayShowCursor = cg.func('int32 CGDisplayShowCursor(uint32 display)');
   const CGAssociateMouseAndMouseCursorPosition = cg.func(
@@ -705,6 +759,14 @@ function createMacInputBlocker(): InputBlocker {
   let watchdogTimer: NodeJS.Timeout | null = null;
   let cursorLocked = false;
 
+  const enforceCursorHidden = () => {
+    const mainDisplay = CGMainDisplayID();
+    CGAssociateMouseAndMouseCursorPosition(false);
+    if (CGCursorIsVisible()) {
+      CGDisplayHideCursor(mainDisplay);
+    }
+  };
+
   const setCursorLocked = (locked: boolean) => {
     const mainDisplay = CGMainDisplayID();
     if (locked && !cursorLocked) {
@@ -723,12 +785,13 @@ function createMacInputBlocker(): InputBlocker {
       } catch {
         // Best-effort background cursor hiding
       }
-      CGAssociateMouseAndMouseCursorPosition(false);
-      CGDisplayHideCursor(mainDisplay);
+      enforceCursorHidden();
       cursorLocked = true;
     } else if (!locked && cursorLocked) {
       CGAssociateMouseAndMouseCursorPosition(true);
-      CGDisplayShowCursor(mainDisplay);
+      for (let i = 0; i < 16 && !CGCursorIsVisible(); i += 1) {
+        CGDisplayShowCursor(mainDisplay);
+      }
       cursorLocked = false;
     }
   };
@@ -828,9 +891,11 @@ function createMacInputBlocker(): InputBlocker {
     CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, modeRef);
     CGEventTapEnable(tapPort, true);
     setCursorLocked(true);
+    // Re-hide cursor every 100ms because macOS WindowServer resets cursor visibility on Space/app focus changes
     watchdogTimer = setInterval(() => {
       if (tapPort) CGEventTapEnable(tapPort, true);
-    }, 1000);
+      if (cursorLocked) enforceCursorHidden();
+    }, 100);
     return true;
   };
 
