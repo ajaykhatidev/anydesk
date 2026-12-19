@@ -811,14 +811,12 @@ export function createMacVirtualDisplayController(): VirtualDisplayController {
   const ax = koffi.load('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices');
   const dispatch = koffi.load('/usr/lib/libSystem.B.dylib');
 
-  const CGSize = koffi.types.CGSize ?? koffi.struct('CGSize', { width: 'double', height: 'double' });
-  const CGPoint = koffi.types.CGPoint ?? koffi.struct('CGPoint', { x: 'double', y: 'double' });
-  const CGRect =
-    koffi.types.CGRect ??
-    koffi.struct('CGRect', {
-      origin: CGPoint,
-      size: CGSize,
-    });
+  const CGSize = koffi.struct('MAC_VDD_CGSize', { width: 'double', height: 'double' });
+  const CGPoint = koffi.struct('MAC_VDD_CGPoint', { x: 'double', y: 'double' });
+  koffi.struct('MAC_VDD_CGRect', {
+    origin: CGPoint,
+    size: CGSize,
+  });
 
   const kCGConfigureForSession = 1;
   const kCFStringEncodingUTF8 = 0x08000100;
@@ -852,7 +850,7 @@ export function createMacVirtualDisplayController(): VirtualDisplayController {
   const CGGetActiveDisplayList = cg.func(
     'int32 CGGetActiveDisplayList(uint32 maxDisplays, _Out_ uint32 *activeDisplays, _Out_ uint32 *displayCount)',
   );
-  const CGDisplayBounds = cg.func('CGRect CGDisplayBounds(uint32 display)');
+  const CGDisplayBounds = cg.func('MAC_VDD_CGRect CGDisplayBounds(uint32 display)');
   const CGDisplayCopyDisplayMode = cg.func('void *CGDisplayCopyDisplayMode(uint32 display)');
   const CGDisplayModeGetPixelWidth = cg.func('uint64 CGDisplayModeGetPixelWidth(void *mode)');
   const CGDisplayModeGetWidth = cg.func('uint64 CGDisplayModeGetWidth(void *mode)');
@@ -880,10 +878,10 @@ export function createMacVirtualDisplayController(): VirtualDisplayController {
   const AXUIElementSetAttributeValue = ax.func(
     'int32 AXUIElementSetAttributeValue(void *element, void *attribute, void *value)',
   );
-  const AXValueCreatePoint = ax.func('void *AXValueCreate(int32 theType, _In_ CGPoint *valuePtr)');
-  const AXValueCreateSize = ax.func('void *AXValueCreate(int32 theType, _In_ CGSize *valuePtr)');
-  const AXValueGetPoint = ax.func('bool AXValueGetValue(void *value, int32 theType, _Out_ CGPoint *valuePtr)');
-  const AXValueGetSize = ax.func('bool AXValueGetValue(void *value, int32 theType, _Out_ CGSize *valuePtr)');
+  const AXValueCreatePoint = ax.func('void *AXValueCreate(int32 theType, _In_ MAC_VDD_CGPoint *valuePtr)');
+  const AXValueCreateSize = ax.func('void *AXValueCreate(int32 theType, _In_ MAC_VDD_CGSize *valuePtr)');
+  const AXValueGetPoint = ax.func('bool AXValueGetValue(void *value, int32 theType, _Out_ MAC_VDD_CGPoint *valuePtr)');
+  const AXValueGetSize = ax.func('bool AXValueGetValue(void *value, int32 theType, _Out_ MAC_VDD_CGSize *valuePtr)');
 
   const dispatch_queue_create = dispatch.func('void *dispatch_queue_create(const char *label, void *attr)');
 
