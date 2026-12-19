@@ -582,8 +582,12 @@ function createElectronOverlayController(): OverlayController {
 
       // CanJoinAllSpaces (1) | Stationary (16) | IgnoresCycle (64) | FullScreenAuxiliary (256)
       // Stationary prevents macOS Space-switch animation from flashing the desktop underneath.
+      const msgSetBool = objc.func('objc_msgSend', 'void', ['uintptr_t', 'void *', 'bool']);
+      const msgVoid = objc.func('objc_msgSend', 'void', ['uintptr_t', 'void *']);
+      msgSetBool(nsWindow, sel('setHidesOnDeactivate:'), false);
       msgSetU64(nsWindow, sel('setCollectionBehavior:'), 1 | 16 | 64 | 256);
-      msgSetI64(nsWindow, sel('setLevel:'), Number(CGShieldingWindowLevel()) - 1);
+      msgSetI64(nsWindow, sel('setLevel:'), Number(CGShieldingWindowLevel()));
+      msgVoid(nsWindow, sel('orderFrontRegardless'));
     } catch {
       // Fallback safely to Electron's screen-saver level
     }
@@ -633,7 +637,6 @@ function createElectronOverlayController(): OverlayController {
       if (process.platform === 'win32') {
         applyWin32NoActivateTopmost(win);
       } else {
-        win.setAlwaysOnTop(true, 'screen-saver', 100);
         pinMacOverlayAboveSpaces(win);
       }
     }
@@ -714,16 +717,15 @@ function createElectronOverlayController(): OverlayController {
       if (!options?.skipCaptureExclusion) {
         win.setContentProtection(true);
       }
-      pinMacOverlayAboveSpaces(win);
       void win.loadURL(dataUrl);
       win.showInactive();
+      // Re-apply level, Stationary behavior, and orderFrontRegardless AFTER showInactive so launching apps cannot flash on top
+      pinMacOverlayAboveSpaces(win);
       applyWin32NoActivateTopmost(win);
       overlays.push(win);
     }
 
-    if (process.platform === 'win32') {
-      winKeepTopTimer = setInterval(raiseAll, 500);
-    }
+    winKeepTopTimer = setInterval(raiseAll, process.platform === 'darwin' ? 150 : 500);
 
     if (!displayListenerBound && !options?.excludePrimaryOrigin) {
       screen.on('display-metrics-changed', syncOverlayBounds);
